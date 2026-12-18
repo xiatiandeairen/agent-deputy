@@ -33,7 +33,6 @@ def install_skill(root, src):
     for f in dst.rglob("*.md"):
         t = f.read_text()
         t = t.replace("~/.local/state/agent-deputy", str(state))
-        t = t.replace("~/.local/share/agent-deputy", str(root / "state" / "share"))
         t = re.sub(r"^name: agent-deputy$", "name: agent-deputy-sbx", t, flags=re.M)
         t = t.replace("/agent-deputy ", "/agent-deputy-sbx ")
         f.write_text(t)
