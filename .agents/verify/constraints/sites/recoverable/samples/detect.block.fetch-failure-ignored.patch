@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -158,7 +158,7 @@
+         s["changes"] = [l for l in status if not l.startswith("?? ")]
+         s["local_only"] = lines(site, "rev-list", "HEAD", "--not", "--remotes")
+         s["submodules_local_only"] = submodule_local(site)
+-        into, via = merged(site, refs) if fetch_ok and refs else (None, None)
++        into, via = merged(site, refs) if refs else (None, None)
+         s["merged"] = into is not None
+         s["merged_into"], s["merged_via"] = into, via
+         s["processes"] = inside(procs, site) if procs_ok else None

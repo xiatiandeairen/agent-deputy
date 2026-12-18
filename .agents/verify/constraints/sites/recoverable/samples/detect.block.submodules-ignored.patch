@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -157,7 +157,7 @@
+         s["untracked"] = [l[3:] for l in status if l.startswith("?? ")]
+         s["changes"] = [l for l in status if not l.startswith("?? ")]
+         s["local_only"] = lines(site, "rev-list", "HEAD", "--not", "--remotes")
+-        s["submodules_local_only"] = submodule_local(site)
++        s["submodules_local_only"] = []
+         into, via = merged(site, refs) if fetch_ok and refs else (None, None)
+         s["merged"] = into is not None
+         s["merged_into"], s["merged_via"] = into, via

@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -58,7 +58,7 @@
+     given = []
+     for r in extra:
+         short = r.removeprefix("refs/remotes/")
+-        if git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{short}", check=False).returncode != 0:
++        if git(repo, "rev-parse", "--verify", "-q", f"{short}", check=False).returncode != 0:
+             raise RuntimeError(f"--target {r} is not a remote ref (write it like origin/develop/1.37)")
+         given.append(short)
+     refs = lines(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes")

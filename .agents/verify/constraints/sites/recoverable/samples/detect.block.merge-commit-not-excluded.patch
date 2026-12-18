@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -130,7 +130,7 @@
+     for t in refs:
+         # git cherry skips merge commits, so a merge carrying its own changes would look
+         # equivalent; only plain commits can be matched patch by patch.
+-        if lines(site, "rev-list", "--merges", "HEAD", "--not", t):
++        if False:
+             continue
+         if not [l for l in lines(site, "cherry", t, "HEAD") if l.startswith("+")]:
+             return t, "patch-equivalent"

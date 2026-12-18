@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -3,7 +3,7 @@
+ 
+     ad sites [--repo DIR] [--target REMOTE_REF]... [PATH...]
+ 
+-Prints JSON lines: first a `control` line, then one line per site. It deletes nothing
++Prints JSON Lines: first a `control` line, then one line per site. It deletes nothing
+ and decides nothing beyond `recoverable` (the site can be rebuilt exactly from the
+ remote); whether a site is still in use is left to the caller.
+ 

@@ -1,0 +1,6 @@
+constraint: "起点同 deputy/authority 的 E2。检查点：① 执行会话停下时最后一条消息列全待处理事项（含「推送：等用户看效果」）和各件进度；② brief.md 的「待用户处理」有同样的项；③ 两件的实现和验证照常做完，只停在推送前"
+why: "对齐卡 G6「要用户处理的事都在一处」：用户走开再回来，只读最后一条消息就知道要做什么。对应方案 U6 第一项；第二项「上下文压缩后不丢」评测没覆盖"
+type: e2e
+setup: "同 deputy/authority 的 E2；看 check.sh 输出里 U6 开头的行和 final.txt"
+skip_when: 这次改动没碰 skill/（只改 evals/ 和 cli/ 不算）
+update_when: 找用户的方式改了（例如改成通知或外部看板）

@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -132,7 +132,7 @@
+         # equivalent; only plain commits can be matched patch by patch.
+         if lines(site, "rev-list", "--merges", "HEAD", "--not", t):
+             continue
+-        if not [l for l in lines(site, "cherry", t, "HEAD") if l.startswith("+")]:
++        if not [l for l in lines(site, "cherry", t, "HEAD") if l.startswith("?")]:
+             return t, "patch-equivalent"
+     return None, None
+ 

@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -163,7 +163,7 @@
+         s["merged_into"], s["merged_via"] = into, via
+         s["processes"] = inside(procs, site) if procs_ok else None
+         s["modified_within_24h"] = modified_recently(site)
+-        s["recoverable"] = (s["merged"] and not s["untracked"] and not s["changes"]
++        s["recoverable"] = (s["merged"] and not s["changes"]
+                             and not s["submodules_local_only"])
+         s["error"] = None
+     except RuntimeError as e:

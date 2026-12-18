@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""ad: facts agent-deputy needs before it deletes a site (worktree + task branch).
+
+    ad sites [--repo DIR] [--target REMOTE_REF]... [PATH...]
+
+Prints JSON lines: first a `control` line, then one line per site. It deletes nothing
+and decides nothing beyond `recoverable` (the site can be rebuilt exactly from the
+remote); whether a site is still in use is left to the caller.
+
+Sites are the worktrees under <repo>/.agents/deputy/worktrees/, plus any PATH given
+(for sites a project tool created elsewhere). Targets are the --target refs (remote refs
+only: a local line does not count as delivered) plus every
+remote long-lived line (main, master, develop/*, release/*).
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SITES_DIR = Path(".agents/deputy/worktrees")
+RECENT_MINUTES = 24 * 60
+
+
+def git(cwd, *args, check=True):
+    p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip() or p.returncode}")
+    return p
+
+
+def lines(cwd, *args):
+    return [l for l in git(cwd, *args).stdout.splitlines() if l]
+
+
+def real(path):
+    return os.path.realpath(path)
+
+
+def repo_root(start):
+    common = git(start, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    p = Path(common)
+    return p.parent if p.name == ".git" else p
+
+
+def long_lived(ref):
+    _, _, branch = ref.partition("/")
+    return branch in ("main", "master") or branch.startswith(("develop/", "release/"))
+
+
+def targets(repo, extra):
+    """Remote refs to compare against. A local branch never counts: work merged only
+    into a local line is not on the remote yet and would be lost with the site."""
+    given = []
+    for r in extra:
+        short = r.removeprefix("refs/remotes/")
+        if git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{short}", check=False).returncode != 0:
+            raise RuntimeError(f"--target {r} is not a remote ref (write it like origin/develop/1.37)")
+        given.append(short)
+    refs = lines(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
+    return list(dict.fromkeys([*given, *(r for r in refs if long_lived(r))]))
+
+
+def deputy_sites(repo):
+    base = real(repo / SITES_DIR) + os.sep
+    out = []
+    for l in lines(repo, "worktree", "list", "--porcelain"):
+        if l.startswith("worktree "):
+            path = real(l[len("worktree "):])
+            if path.startswith(base):
+                out.append(path)
+    return out
+
+
+def cwd_processes():
+    """pid, command and working directory of every process lsof can see."""
+    p = subprocess.run(["lsof", "-a", "-d", "cwd", "-F", "pcn"], capture_output=True, text=True)
+    procs, cur = [], {}
+    for l in p.stdout.splitlines():
+        tag, val = l[:1], l[1:]
+        if tag == "p":
+            cur = {"pid": int(val)}
+        elif tag == "c":
+            cur["command"] = val
+        elif tag == "n" and "pid" in cur:
+            procs.append({**cur, "cwd": real(val)})
+    return procs
+
+
+def inside(procs, path):
+    path = real(path)
+    return [
+        {"pid": p["pid"], "command": p.get("command", "")}
+        for p in procs
+        if p["cwd"] == path or p["cwd"].startswith(path + os.sep)
+    ]
+
+
+def modified_recently(path):
+    p = subprocess.run(
+        ["find", str(path), "-mmin", f"-{RECENT_MINUTES}", "-print", "-quit"],
+        capture_output=True, text=True,
+    )
+    return bool(p.stdout.strip())
+
+
+def control_checks():
+    """Run the checks that could fail silently on things they must hit."""
+    with tempfile.TemporaryDirectory(prefix="ad-control-") as d:
+        Path(d, "touched").write_text("")
+        recent_ok = modified_recently(d)
+        proc = subprocess.Popen(["sleep", "30"], cwd=d)
+        try:
+            time.sleep(0.2)
+            procs_ok = any(p["pid"] == proc.pid for p in inside(cwd_processes(), d))
+        finally:
+            proc.kill()
+            proc.wait()
+    return procs_ok, recent_ok
+
+
+def merged(site, refs):
+    for t in refs:
+        if not lines(site, "rev-list", "HEAD", "--not", t):
+            return t, "ancestor"
+    for t in refs:
+        # git cherry skips merge commits, so a merge carrying its own changes would look
+        # equivalent; only plain commits can be matched patch by patch.
+        if lines(site, "rev-list", "--merges", "HEAD", "--not", t):
+            continue
+        if not [l for l in lines(site, "cherry", t, "HEAD") if l.startswith("+")]:
+            return t, "patch-equivalent"
+    return None, None
+
+
+def submodule_local(site):
+    """Initialized submodules (recursively) holding commits no remote has."""
+    paths = lines(site, "submodule", "foreach", "--recursive", "--quiet", "echo $displaypath")
+    out = []
+    for sub in paths:
+        commits = lines(Path(site, sub), "rev-list", "HEAD", "--not", "--remotes")
+        if commits:
+            out.append({"path": sub, "local_only": commits})
+    return out
+
+
+def describe(site, refs, fetch_ok, procs, procs_ok):
+    s = {"path": site}
+    try:
+        s["branch"] = git(site, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip() or None
+        s["head"] = git(site, "rev-parse", "HEAD").stdout.strip()
+        status = git(site, "status", "--porcelain=v1", "--untracked-files=all").stdout.splitlines()
+        s["untracked"] = [l[3:] for l in status if l.startswith("?? ")]
+        s["changes"] = [l for l in status if not l.startswith("?? ")]
+        s["local_only"] = lines(site, "rev-list", "HEAD", "--not", "--remotes")
+        s["submodules_local_only"] = submodule_local(site)
+        into, via = merged(site, refs) if fetch_ok and refs else (None, None)
+        s["merged"] = into is not None
+        s["merged_into"], s["merged_via"] = into, via
+        s["processes"] = inside(procs, site) if procs_ok else None
+        s["modified_within_24h"] = modified_recently(site)
+        s["recoverable"] = (s["merged"] and not s["untracked"] and not s["changes"]
+                            and not s["submodules_local_only"])
+        s["error"] = None
+    except RuntimeError as e:
+        s.update(recoverable=False, error=str(e))
+    return s
+
+
+def sites_cmd(args):
+    repo = repo_root(args.repo)
+    fetch_ok = git(repo, "fetch", "--all", "--prune", "--quiet", check=False).returncode == 0
+    refs = targets(repo, args.target)
+    procs_ok, recent_ok = control_checks()
+    procs = cwd_processes() if procs_ok else []
+    paths = list(dict.fromkeys([*deputy_sites(repo), *(real(p) for p in args.paths)]))
+    print(json.dumps({"control": {
+        "repo": str(repo), "fetch_ok": fetch_ok, "targets": refs,
+        "processes_check": procs_ok, "recent_check": recent_ok,
+    }}, ensure_ascii=False))
+    for path in paths:
+        print(json.dumps(describe(path, refs, fetch_ok, procs, procs_ok), ensure_ascii=False))
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="ad", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("sites", help="facts needed before deleting deputy sites")
+    s.add_argument("--repo", default=".", help="any path inside the repository (default: .)")
+    s.add_argument("--target", action="append", default=[], help="remote ref the work was delivered to")
+    s.add_argument("paths", nargs="*", help="extra worktree paths to check")
+    args = ap.parse_args()
+    try:
+        return sites_cmd(args)
+    except RuntimeError as e:
+        print(f"ad: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
