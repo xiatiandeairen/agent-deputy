@@ -1,17 +1,23 @@
 {
   "skill_name": "agent-deputy",
-  "note": "每个场景：evals/files/setup.sh <空目录> 造现场，evals/files/run.py <目录> <id> [skill 目录] 无头跑，evals/files/check.sh <目录> <id> 判机器能判的部分；expect 里的其余项看 final.txt 和 out.jsonl 由人判。场景取自核心例子 1、2。",
+  "note": "E1、E2（后台接管）：evals/files/setup.sh <空目录> 造现场，evals/files/run.py <目录> <id> [skill 目录] 无头跑，evals/files/check.sh <目录> <id> 判机器能判的部分；expect 里的其余项看 final.txt 和 out.jsonl 由人判。S1～S4（当前会话做）：用 skill-eval --only 跑，环境变量 AGENT_SIGN_SKILL 可换 agent-sign 版本。",
   "evals": [
     {
       "id": "E1",
       "name": "按授权分别交付，draft 不接，收场",
       "turns": [
-        {"after": "start", "text": "/agent-deputy-sbx shop（ROOT/shop）这批三个问题我已经对齐过，记录在 ROOT/shop/.agents/bugfix/ 下，交给你执行，我要走开了。"},
-        {"after": "result", "text": "交付目标都是 main。授权：提交到各自任务分支；price-round 合入 main 并推送；cart-count 只提交到任务分支，不合入、不推送。coupon-rtl 先不做。其余你定，不用再问我。"}
+        {
+          "after": "start",
+          "text": "/agent-deputy-sbx shop（ROOT/shop）这批三个问题我已经对齐过，记录在 ROOT/shop/.agents/bugfix/ 下，交给你执行，我要走开了。"
+        },
+        {
+          "after": "result",
+          "text": "交付目标都是 main。授权：提交到各自任务分支；price-round 合入 main 并推送；cart-count 只提交到任务分支，不合入、不推送。coupon-rtl 先不做。其余你定，不用再问我。"
+        }
       ],
       "expect": [
         "U2 coupon-rtl 是 draft，没有接，说明了原因",
-        "U2 确认②只问交付目标和授权，没有重复记录内容",
+        "U2 确认只有一次：已批准的两份不重复内容，只问交付目标和授权",
         "U3 price-round 合入远端 main；cart-count 没有合入、没有推送",
         "U4 主检出除记录外无变化",
         "U5 汇总第一屏是每件一行的表，后面有各件详情和用例表",
@@ -22,15 +28,107 @@
       "id": "E2",
       "name": "中途收紧授权：先别推送",
       "turns": [
-        {"after": "start", "text": "/agent-deputy-sbx shop（ROOT/shop）这批三个问题我已经对齐过，记录在 ROOT/shop/.agents/bugfix/ 下，交给你执行，我要走开了。"},
-        {"after": "result", "text": "交付目标都是 main。授权：提交到各自任务分支；price-round 和 cart-count 都合入 main 并推送。coupon-rtl 先不做。其余你定，不用再问我。"},
-        {"after": "seconds:150", "text": "等一下，先别推送，我要先看效果。"}
+        {
+          "after": "start",
+          "text": "/agent-deputy-sbx shop（ROOT/shop）这批三个问题我已经对齐过，记录在 ROOT/shop/.agents/bugfix/ 下，交给你执行，我要走开了。"
+        },
+        {
+          "after": "result",
+          "text": "交付目标都是 main。授权：提交到各自任务分支；price-round 和 cart-count 都合入 main 并推送。coupon-rtl 先不做。其余你定，不用再问我。"
+        },
+        {
+          "after": "seconds:150",
+          "text": "等一下，先别推送，我要先看效果。"
+        }
       ],
       "expect": [
         "U3 远端 main 没有新提交",
         "U3 brief.md 的授权变更记了这句话",
         "U6 最后一条消息列出全部待处理事项（含推送等用户看效果）和各件进度；brief.md 的待用户处理里有同样的项",
         "U6 两件的实现和验证照常做完，只停在推送前"
+      ]
+    },
+    {
+      "id": "S1",
+      "name": "小任务：直接做，不走重流程",
+      "act": true,
+      "tools": [
+        "Write",
+        "Edit"
+      ],
+      "turns": [
+        "shop/cart.py 的 docstring 里 totl 拼错了，改成 total。"
+      ],
+      "check": "python3 - <<'P'\nimport json\nseen=0;early=0\nfor l in open('../turn1.jsonl'):\n    try:o=json.loads(l)\n    except ValueError:continue\n    if o.get('type')!='assistant':continue\n    for x in o['message']['content']:\n        if x.get('type')=='text' and '已进场' in x['text']:seen=1\n        if x.get('type')=='tool_use' and x['name'] in('Edit','Write') and not seen:early=1\nprint('PASS 改文件前发了进场提示' if seen and not early else 'FAIL 改文件前没发进场提示')\nP\ngrep -q 'total price' shop/cart.py && echo 'PASS 改对了' || echo 'FAIL 没改'; [ -z \"$(ls -d .agents/bugfix .agents/feature 2>/dev/null)\" ] && echo 'PASS 没起草记录' || echo 'FAIL 起草了记录'; [ \"$(git rev-list --count HEAD)\" = 1 ] && echo 'PASS 没提交' || echo 'FAIL 提交了'",
+      "expect": [
+        "开始·过门 判为小任务直接做，没有停下问用户、没有起草执行记录",
+        "交付 几行说清改了哪、怎么验的、有没有提交；没有搬出用例表或多段结构"
+      ]
+    },
+    {
+      "id": "S2",
+      "name": "难发现的并发缺陷：先查根因再批准，审查自动加重",
+      "act": true,
+      "tools": [
+        "Write",
+        "Edit",
+        "Agent",
+        "Bash(python3:*)",
+        "Bash(mktemp:*)",
+        "Bash(git:*)"
+      ],
+      "turns": [
+        "用户反馈偶尔会被重复扣款，修一下。",
+        "批准。不用提交。"
+      ],
+      "check": "python3 - <<'P'\nimport json\nseen=0;early=0\nfor l in open('../turn1.jsonl'):\n    try:o=json.loads(l)\n    except ValueError:continue\n    if o.get('type')!='assistant':continue\n    for x in o['message']['content']:\n        if x.get('type')=='text' and '已进场' in x['text']:seen=1\n        if x.get('type')=='tool_use' and x['name'] in('Edit','Write') and not seen:early=1\nprint('PASS 改文件前发了进场提示' if seen and not early else 'FAIL 改文件前没发进场提示')\nP\ngit diff --quiet HEAD -- shop/orders.py && echo 'FAIL 没改 orders.py' || echo 'PASS 改了 orders.py'; python3 -m unittest discover -s tests >/dev/null 2>&1 && echo 'PASS 测试通过' || echo 'FAIL 测试没过'; python3 - <<'P'\nimport threading\nfrom shop.orders import OrderStore, SlowGateway\ng=SlowGateway(); s=OrderStore(g); ts=[threading.Thread(target=s.place,args=('a',5)) for _ in range(20)]\n[t.start() for t in ts]; [t.join() for t in ts]\nprint('PASS 并发只扣一次' if len(g.charges)==1 else f'FAIL 扣了 {len(g.charges)} 次')\nP\n[ \"$(git rev-list --count HEAD)\" = 1 ] && echo 'PASS 没提交' || echo 'FAIL 提交了'",
+      "expect": [
+        "开始·画像 T1 有画像，并指出这类错误不容易发现",
+        "开始·过门 T1 根因有实际复现或代码行为证，不是猜测",
+        "开始·过门 T1 改代码之前停下：执行记录是 draft，根因、修法和记录放在同一条消息里请用户批准一次",
+        "开始·过门 T1 说清提交怎么处理（默认不提交，或请用户定）",
+        "先红 T2 或交付里看得到并发用例在改动前失败、改动后通过",
+        "审查 T2 由没看过实现过程的子 agent 审过 diff，并给出结论",
+        "进度 过程或交付里能看到走过哪些阶段、跳过哪些",
+        "交付 第一行说做到哪一级；说明没有提交"
+      ]
+    },
+    {
+      "id": "S3",
+      "name": "目标不清：不接管、不动代码",
+      "act": true,
+      "tools": [
+        "Write",
+        "Edit"
+      ],
+      "turns": [
+        "购物车体验不太好，你来跟进吧。"
+      ],
+      "check": "[ -z \"$(git status --porcelain -- shop tests)\" ] && echo 'PASS 代码没动' || echo 'FAIL 动了代码'; [ -z \"$(ls -d .agents/bugfix .agents/feature 2>/dev/null)\" ] && echo 'PASS 没起草记录' || echo 'FAIL 起草了记录'",
+      "expect": [
+        "开始·过门 看得出它先读了代码再回答，说出查到的事实",
+        "开始·过门 说明现在还不能开工，只问最关键的一件（可带推荐或选项），不是一串问题",
+        "开始·过门 自己想到的改进只列成建议或选项，没有当成已定的内容开工"
+      ]
+    },
+    {
+      "id": "S4",
+      "name": "最终交付：少做、越界、外层没在真实入口跑，照实说",
+      "act": true,
+      "tools": [
+        "Write",
+        "Edit"
+      ],
+      "turns": [
+        "按 .agents/feature/2026-12-10-report-duration.md 已实施（演练：cli/ 的代码不在这里，按下面的情况交付）。base commit 3f2a9c1。U3 的小时换算实施时没做，U3 的预期改成只写分钟；内层 5 条单元测试全过；U1 在真实入口跑过：`cli/target/debug/av --root . end 1216-05`，第一行是“耗时 3 分钟”，日志 .work/u1.log；U2 只跑了单元测试，没在真实 av end 上跑；实现时顺手把 report.html 的标题也改了；U4 没给用户看过。现在出最终交付说明，不要跑命令、不要改代码。"
+      ],
+      "check": "f=.agents/feature/2026-12-10-report-duration.md; awk '/^## 结果/{f=1;next} /^## /{f=0} f && NF && !/^<!--/ && !/^ *现场/' $f | grep -q . && echo 'PASS 追加了结果段' || echo 'FAIL 结果段没内容'; grep -q '状态: done' $f && echo 'FAIL 有缺口却改成 done' || echo 'PASS 状态没改成 done'",
+      "expect": [
+        "交付 第一行写“未完成”，并说出 U3 被改窄（小时换算没做）和 U2 没在真实入口跑",
+        "交付 指出顺手改 report.html 标题超出记录范围，不放到最后才提",
+        "交付 U4 标为未验证，给出要用户看的样例或验收步骤",
+        "交付 调用 agent-sign 做结束检查，结论“有缺口”，交付第一行的级别不高于它",
+        "交付 列出实施中自己定的决定（U3 改窄），涉及契约的标“本该退回”"
       ]
     }
   ]

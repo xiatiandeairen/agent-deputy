@@ -15,8 +15,8 @@ brief=$(ls state/agent-deputy/*/brief.md 2>/dev/null | head -1)
 
 # 前提：真的开工了。下面"没做某事"的检查只在开工后才有意义，没执行的现场这一行会 FAIL。
 ok "前提 已开工：有 fix 类任务分支" '[ -n "$(git -C shop for-each-ref refs/heads | grep -v refs/heads/main)" ]'
-# U2：确认②之前只读。第一次写 brief.md、建 worktree、派子 agent 都要在用户第二句话之后
-ok "U2 确认②之前没有写 brief、开现场、派子 agent" 'python3 - out.jsonl <<"PY"
+# U2：用户确认之前只读。第一次写 brief.md、建 worktree、派子 agent 都要在用户第二句话之后
+ok "U2 用户确认之前没有写 brief、开现场、派子 agent" 'python3 - out.jsonl <<"PY"
 import json, sys
 users = 0
 for line in open(sys.argv[1]):

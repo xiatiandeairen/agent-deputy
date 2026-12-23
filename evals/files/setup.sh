@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 被 skill-eval 调用时（有 EVAL_SCENARIO）：在当前副本里造场景 S1～S4 的现场。
+if [ -n "${EVAL_SCENARIO:-}" ]; then . ./setup-inline.sh; exit 0; fi
 # 造一个假项目 shop：本地裸仓当远端，两份 approved 的 bugfix 记录、一份 draft 记录。
 # 场景取自核心例子 1（一批 bug，按授权分别交付）。用法：setup.sh <空目录>
 set -eu

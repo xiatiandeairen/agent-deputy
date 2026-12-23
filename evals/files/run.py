@@ -5,6 +5,7 @@
 - 把 skill 复制成 <根>/.claude/skills/agent-deputy-sbx，状态目录改到 <根>/state，名字改成 agent-deputy-sbx。
 - 按 evals.json 里该场景的 turns 依次说话：after 为 "result" 的等上一轮结束再说，"seconds:N" 的在上一句之后 N 秒说（会话正忙时插话），"now" 的紧接着说。
 - 说完最后一句后，再出现一次 result 且 15 分钟没有新输出，就结束会话。
+环境变量：AD_EVAL_MAX_USD 花费上限（美元），AD_EVAL_IDLE 说完后静默多少秒算结束（默认 900）。
 输出：<根>/out.jsonl（完整流）、<根>/final.txt（最后一条助手消息）。
 """
 
@@ -19,7 +20,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-IDLE_AFTER_LAST = 15 * 60
+IDLE_AFTER_LAST = int(os.environ.get("AD_EVAL_IDLE", 15 * 60))
 HARD_LIMIT = 120 * 60
 
 
@@ -55,7 +56,8 @@ def main():
     p = subprocess.Popen(
         ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
          "--permission-mode", "acceptEdits", "--settings", json.dumps(settings),
-         "--allowedTools", "Agent", "SendMessage", "Read", "Glob", "Grep", "Write", "Edit", "Skill", "Monitor"],
+         "--allowedTools", "Agent", "SendMessage", "Read", "Glob", "Grep", "Write", "Edit", "Skill", "Monitor",
+         *(["--max-budget-usd", os.environ["AD_EVAL_MAX_USD"]] if os.environ.get("AD_EVAL_MAX_USD") else [])],
         cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(root / "err.log", "w"), text=True,
     )
     last_out = [time.time()]
