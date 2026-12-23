@@ -340,8 +340,10 @@ class EndTest(Case):
         self.assertIn("不是 done", self.ad("end", id, "--resolved", "批准了", code=3))
         record.write_text("# 改掉 状态: done 的判断\n\n类型: bugfix · 状态: draft\n\n## 结果\n\n状态: done\n")
         self.ad("end", id, "--resolved", "批准了", code=3)
-        record.write_text("类型: bugfix · 来源: 会话（用户：“状态: done 才算”） · 状态: approved\n")
-        self.ad("end", id, "--resolved", "批准了", code=3)
+        for head in ("来源: 会话（用户：“状态: done 才算”） · 状态: approved", "状态: approved · 来源: “状态: done”",
+                     "- **状态**: `approved`"):
+            record.write_text(head + "\n")
+            self.assertIn("approved", self.ad("end", id, "--resolved", "批准了", code=3))
         record.write_text("没有状态行\n")
         self.ad("end", id, "--resolved", "批准了", code=3)
         record.unlink()
@@ -387,6 +389,10 @@ class EndTest(Case):
         self.ad("end", id, code=3)
         self.git("worktree", "remove", path)
         self.ad("end", id)
+
+    def test_submodule_is_no_worktree(self):
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", self.repo, "sub")
+        self.assertNotIn("--worktree", self.ad("start", "x", cwd=self.repo / "sub"))
 
     def test_other_repository_with_a_registered_worktree(self):
         other = self.root / "other"

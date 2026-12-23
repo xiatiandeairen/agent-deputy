@@ -12,5 +12,6 @@ tests:
 - test_av_ad_dropping_skips_questions_and_record
 update_when: 结束的条件改了
 gaps:
-- 在别的仓库建了 worktree 又没登记
+- 在别的仓库建了 worktree 又没登记；那个仓库里登记过一个的，登记之前就有的也不算
+- 从仓库主目录登记，却在以前就有的 worktree 里接着做，又没补登记
 - 没有执行记录的小活有验收没跑，靠 agent 如实判断

@@ -190,7 +190,8 @@ def inside_worktree(path):
     """The worktree, other than the main one, that this folder is in."""
     top = git(path, "rev-parse", "--show-toplevel")
     top = os.path.realpath(top.strip()) if top else None
-    return top if top != main_checkout(path) else None
+    repo = main_checkout(path)
+    return top if top != repo and top in worktrees_of(repo) else None
 
 
 def left_over(task):
@@ -466,8 +467,9 @@ def record_status(path):
     except (OSError, ValueError):
         return None
     for line in text.split("\n## ")[0].splitlines():
-        if not line.startswith("#") and (found := re.findall(r"状态\s*[:：]\s*`?([A-Za-z]+)", line)):
-            return found[-1]  # what comes before it on the line may quote somebody
+        # A field of its own at the start of the line or after a dot; anywhere else it may quote somebody.
+        if found := re.search(r"(?:^|·)[\s\-*]*状态\**\s*[:：]\s*\**\s*`?([A-Za-z]+)", line):
+            return found[1]
     return ""
 
 
