@@ -88,7 +88,7 @@ class SitesTest(unittest.TestCase):
         self.assertTrue(control["processes_check"], control)
         self.assertTrue(control["recent_check"], control)
 
-    def test_merged_site_is_recoverable(self):
+    def test_av_recoverable_merged_site_is_recoverable(self):
         site = self.f.site("merged")
         commit(site, "fix.txt")
         git(self.f.repo, "merge", "-q", "--ff-only", "fix/merged")
@@ -102,7 +102,7 @@ class SitesTest(unittest.TestCase):
         self.assertEqual(s["merged_into"], "origin/main")
         self.assertTrue(s["recoverable"], s)
 
-    def test_local_only_commit_is_not_recoverable(self):
+    def test_av_recoverable_local_only_commit_is_not_recoverable(self):
         site = self.f.site("local")
         sha = commit(site, "fix.txt")
         code, control, sites = self.f.run()
@@ -113,7 +113,7 @@ class SitesTest(unittest.TestCase):
         self.assertIn(sha, s["local_only"])
         self.assertFalse(s["recoverable"], s)
 
-    def test_untracked_file_is_not_recoverable(self):
+    def test_av_recoverable_untracked_file_is_not_recoverable(self):
         site = self.f.site("untracked")
         Path(site, "notes.txt").write_text("only here\n")
         code, control, sites = self.f.run()
@@ -123,7 +123,7 @@ class SitesTest(unittest.TestCase):
         self.assertIn("notes.txt", s["untracked"])
         self.assertFalse(s["recoverable"], s)
 
-    def test_fetch_failure_counts_as_not_merged(self):
+    def test_av_recoverable_fetch_failure_counts_as_not_merged(self):
         site = self.f.site("nofetch")
         commit(site, "fix.txt")
         git(self.f.repo, "merge", "-q", "--ff-only", "fix/nofetch")
@@ -136,7 +136,7 @@ class SitesTest(unittest.TestCase):
         self.assertFalse(s["merged"], s)
         self.assertFalse(s["recoverable"], s)
 
-    def test_process_inside_site_is_reported(self):
+    def test_av_recoverable_process_inside_site_is_reported(self):
         site = self.f.site("busy")
         proc = subprocess.Popen(["sleep", "60"], cwd=site)
         try:
@@ -149,7 +149,7 @@ class SitesTest(unittest.TestCase):
         pids = [p["pid"] for p in sites["busy"]["processes"]]
         self.assertIn(proc.pid, pids)
 
-    def test_cherry_picked_patch_counts_as_merged(self):
+    def test_av_recoverable_cherry_picked_patch_counts_as_merged(self):
         site = self.f.site("picked")
         sha = commit(site, "fix.txt")
         git(self.f.repo, "push", "-q", "origin", "fix/picked")
@@ -166,7 +166,7 @@ class SitesTest(unittest.TestCase):
         self.assertEqual(s["merged_via"], "patch-equivalent")
         self.assertTrue(s["recoverable"], s)
 
-    def test_tracked_change_is_not_recoverable(self):
+    def test_av_recoverable_tracked_change_is_not_recoverable(self):
         self.f.site("dirty")
         Path(self.f.repo, ".agents/deputy/worktrees/dirty/base.txt").write_text("edited\n")
         code, _, sites = self.f.run()
@@ -176,7 +176,7 @@ class SitesTest(unittest.TestCase):
         self.assertTrue(s["changes"], s)
         self.assertFalse(s["recoverable"], s)
 
-    def test_partly_picked_branch_is_not_merged(self):
+    def test_av_recoverable_partly_picked_branch_is_not_merged(self):
         site = self.f.site("partial")
         first = commit(site, "one.txt")
         commit(site, "two.txt")
@@ -192,7 +192,7 @@ class SitesTest(unittest.TestCase):
         self.assertFalse(sites["partial"]["merged"], sites["partial"])
         self.assertFalse(sites["partial"]["recoverable"])
 
-    def test_merge_commit_with_own_changes_is_not_equivalent(self):
+    def test_av_recoverable_merge_commit_with_own_changes_is_not_equivalent(self):
         # git cherry skips merges: every plain commit below has an equivalent on main,
         # but the glue written inside the merge exists only here.
         site = self.f.site("merge")
@@ -219,7 +219,7 @@ class SitesTest(unittest.TestCase):
         self.assertFalse(sites["merge"]["merged"], sites["merge"])
         self.assertFalse(sites["merge"]["recoverable"])
 
-    def test_local_branch_is_refused_as_target(self):
+    def test_av_recoverable_local_branch_is_refused_as_target(self):
         site = self.f.site("localline")
         commit(site, "fix.txt")
         git(self.f.repo, "branch", "develop/1.37", "fix/localline")
@@ -229,7 +229,7 @@ class SitesTest(unittest.TestCase):
         ).returncode, None, None
         self.assertEqual(code, 1)
 
-    def test_given_remote_target_is_compared(self):
+    def test_av_recoverable_given_remote_target_is_compared(self):
         site = self.f.site("feature")
         commit(site, "fix.txt")
         git(self.f.repo, "push", "-q", "origin", "fix/feature:team/feature-x")
@@ -241,7 +241,7 @@ class SitesTest(unittest.TestCase):
         self.assertEqual(sites["feature"]["merged_into"], "origin/team/feature-x")
         self.assertTrue(sites["feature"]["recoverable"], sites["feature"])
 
-    def test_unpushed_submodule_commit_is_not_recoverable(self):
+    def test_av_recoverable_unpushed_submodule_commit_is_not_recoverable(self):
         sub_remote = self.f.tmp / "sub.git"
         git(self.f.tmp, "init", "-q", "--bare", "-b", "main", str(sub_remote))
         seed = self.f.tmp / "sub-seed"
@@ -266,7 +266,7 @@ class SitesTest(unittest.TestCase):
         self.assertEqual([m["path"] for m in s["submodules_local_only"]], ["lib"])
         self.assertFalse(s["recoverable"], s)
 
-    def test_untouched_site_is_not_recent(self):
+    def test_av_recoverable_untouched_site_is_not_recent(self):
         site = self.f.site("old")
         two_days_ago = time.time() - 2 * 24 * 3600
         for root, dirs, files in os.walk(site, topdown=False):

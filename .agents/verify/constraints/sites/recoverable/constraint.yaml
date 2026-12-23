@@ -1,6 +1,18 @@
-constraint: "`ad sites` 只在现场能从远端原样找回时报 recoverable: true：提交已经是某个交付目标的祖先或等价补丁，且没有未提交改动、没有未跟踪文件、fetch 成功；有进程在现场里时列在 processes；每次输出带对照项（processes_check、recent_check）"
-why: "deputy 按 recoverable 直接删 worktree 和分支，报错一次就是用户的提交或文件找不回（方案 docs/design.md S7、U1「`ad sites` 六种情形判对，每次带对照项」）。检查手段本身会失效，失效时看起来和通过一样，所以要带对照项"
-type: unit
-command: sh .agents/verify/constraints/sites/recoverable/check.sh
-skip_when: 这次改动没碰 cli/ad 和 cli/tests/（只改其他文件不算）
+constraint: '`ad sites` 只在现场能从远端原样找回时报 recoverable: true：提交已经是某个交付目标的祖先或等价补丁，且没有未提交改动、没有未跟踪文件、fetch 成功；有进程在现场里时列在 processes；每次输出带对照项（processes_check、recent_check）'
+why: deputy 按 recoverable 直接删 worktree 和分支，报错一次就是用户的提交或文件找不回（方案 docs/design.md S7、U1「`ad sites` 六种情形判对，每次带对照项」）。检查手段本身会失效，失效时看起来和通过一样，所以要带对照项
+type: test
+tests:
+- test_av_recoverable_merged_site_is_recoverable
+- test_av_recoverable_local_only_commit_is_not_recoverable
+- test_av_recoverable_untracked_file_is_not_recoverable
+- test_av_recoverable_fetch_failure_counts_as_not_merged
+- test_av_recoverable_process_inside_site_is_reported
+- test_av_recoverable_cherry_picked_patch_counts_as_merged
+- test_av_recoverable_tracked_change_is_not_recoverable
+- test_av_recoverable_partly_picked_branch_is_not_merged
+- test_av_recoverable_merge_commit_with_own_changes_is_not_equivalent
+- test_av_recoverable_local_branch_is_refused_as_target
+- test_av_recoverable_given_remote_target_is_compared
+- test_av_recoverable_unpushed_submodule_commit_is_not_recoverable
+- test_av_recoverable_untouched_site_is_not_recent
 update_when: ad sites 的输出字段或 recoverable 的判定口径改了
