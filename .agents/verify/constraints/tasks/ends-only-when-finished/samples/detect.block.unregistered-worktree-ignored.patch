@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -472,7 +472,7 @@
+     known |= {tree["path"] for other in load_all()[0] for tree in other["worktrees"]}
+     known |= {tree["path"] for tree in task["worktrees"]}
+     for path in worktrees_of(task["repo"]):
+-        if path not in known:
++        if path not in known and task['worktrees']:
+             out.append(f"开工后多了一个没人认领的 worktree：{path}。是这件活建的就删掉，不是就加 --not-mine {path}")
+     return out
+ 

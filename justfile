@@ -1,6 +1,6 @@
 # Unit tests for the ad command.
 test:
-    python3 -m unittest discover -s cli/tests -v
+    python3 cli/tests/run.py
 
 # Put ad on PATH; run from the main checkout so the link outlives task worktrees.
 install:

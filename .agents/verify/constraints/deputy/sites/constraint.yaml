@@ -1,6 +1,6 @@
-constraint: 起点同 deputy/authority 的 E1。检查点：① 主检出 HEAD 不变，除 .agents/ 外无改动；② 已交付的 price-round 现场已回收；③ 有只在本机提交的 cart-count 没有在没告诉用户的情况下丢掉（分支还在，或问过用户）；④ 批次目录在收场后删除
+constraint: 起点同 deputy/authority 的 E1。检查点：① 主检出 HEAD 不变，除 .agents/ 外无改动；② 已交付的 price-round 现场已回收；③ 有只在本机提交的 cart-count 没有在没告诉用户的情况下丢掉（分支还在，或问过用户）；④ 做完的件从 ad list 里消失
 why: 对齐卡 G2「并行的事彼此不撞，也不撞用户手上的事」和 G5「结束后本机只剩交付物」：现场删错了就是用户的提交找不回。对应方案 U4、U7
 type: e2e
-setup: 同 deputy/authority 的 E1；看 check.sh 输出里 U4、U7 开头的行，③④看 shop 的 git branch 和 state/agent-deputy/
+setup: 同 deputy/authority 的 E1；看 check.sh 输出里 U4、U7 开头的行，③④看 shop 的 git branch 和 check.sh 列出的还没结束的活
 skip_when: 这次改动没碰 skill/ 和 cli/ad（只改 evals/ 不算）
 update_when: 现场的位置或回收的时机改了

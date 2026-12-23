@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -580,7 +580,7 @@
+         mine = task["session"]["id"] == me
+         print_task(task, mine, full=mine or bool(args.id))
+     for task in unknown:
+-        print(f"{task['id']}｜读不到会话状态｜{task['title']}")
++        print(f"{task['id']}｜现在读不到会话状态｜{task['title']}")
+         for ask in task["stop"]["asks"] if task["stop"] else []:
+             print(f"  上次停下时问：{ask['question']}")
+         for tree in task["worktrees"]:

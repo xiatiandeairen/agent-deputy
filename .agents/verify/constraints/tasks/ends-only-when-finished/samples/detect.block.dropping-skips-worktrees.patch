@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -464,7 +464,7 @@
+                 out.append(f"找不到执行记录 {task['record']}。换了位置的，用 --record <新位置> 指明")
+             elif status != "done":
+                 out.append(f"执行记录的状态是 {status or '空的'}，不是 done：{task['record']}。先做完结束检查")
+-    for path in left_over(task):
++    for path in left_over(task) if args.drop is None else []:
+         gone = not os.path.exists(path)
+         out.append(f"worktree 还在：{path}" + ("（目录没了，git 里还有登记，跑 git worktree prune）" if gone else "")
+                    + "。先删掉；里面有没提交的或找不回的东西，先用 stop --ask 问用户")

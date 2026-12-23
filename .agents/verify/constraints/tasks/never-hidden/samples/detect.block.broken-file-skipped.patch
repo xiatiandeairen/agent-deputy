@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -574,7 +574,7 @@
+     shown.sort(key=lambda t: t["updated"], reverse=True)
+     shown.sort(key=lambda t: ORDER.index(t["state"]))
+     if args.json:
+-        print(json.dumps({"tasks": shown, "unreadable": len(broken) + len(unknown)}, ensure_ascii=False))
++        print(json.dumps({"tasks": shown, "unreadable": len(unknown)}, ensure_ascii=False))
+         return 0
+     for task in shown:
+         mine = task["session"]["id"] == me

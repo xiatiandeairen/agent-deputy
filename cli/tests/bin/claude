@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `claude agents --json`: prints what the test wrote for this account.
+[ -f "$FAKE/fail" ] && exit 1
+cat "$FAKE/sessions-$(basename "${CLAUDE_CONFIG_DIR:-default}")" 2>/dev/null || echo '[]'

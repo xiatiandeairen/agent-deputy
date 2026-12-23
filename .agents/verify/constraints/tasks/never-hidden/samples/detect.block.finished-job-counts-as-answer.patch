@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -299,7 +299,7 @@
+     if isinstance(result, dict) and "answers" in result:  # the question dialog
+         return True
+     origin = entry.get("origin")
+-    return origin.get("kind") == "human" if isinstance(origin, dict) else entry.get("promptSource") == "sdk"
++    return bool(origin.get("kind")) if isinstance(origin, dict) else entry.get("promptSource") == "sdk"
+ 
+ 
+ def has_answered(stop):

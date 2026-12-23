@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -462,7 +462,7 @@
+             status = record_status(task["record"])
+             if status is None:
+                 out.append(f"找不到执行记录 {task['record']}。换了位置的，用 --record <新位置> 指明")
+-            elif status != "done":
++            elif status == "draft":
+                 out.append(f"执行记录的状态是 {status or '空的'}，不是 done：{task['record']}。先做完结束检查")
+     for path in left_over(task):
+         gone = not os.path.exists(path)

@@ -1,0 +1,12 @@
+constraint: 登记读不懂或读不到会话状态时，`ad list` 把它算进"读不到"的件数，不当成没有；在等用户的问题，只有用户在提问之后说过话才算答了，后台任务在跑、会话记录读不懂都不算
+why: 看板只有这一个来源，藏起来的活用户就不知道在等他；实测后台任务在跑时 Claude Code 报会话在忙，只看忙闲会把问题藏起来
+type: test
+tests:
+- test_av_ad_broken_file_is_counted_not_skipped
+- test_av_ad_unknown_session_state_is_counted_not_guessed
+- test_av_ad_background_work_does_not_hide_a_question
+- test_av_ad_answer_that_cannot_be_read_keeps_the_question
+update_when: '`ad list --json` 的字段改了，或改用别的办法判断用户有没有答'
+gaps:
+- agent 提问时忘了登记
+- 用户回了话但没答到问题，会话在忙的这段时间显示在做，停下后问题重新出现

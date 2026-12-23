@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -456,7 +456,7 @@
+     if args.drop is None:
+         asks = task["stop"]["asks"] if task["stop"] else []
+         if asks and not args.resolved:
+-            out.append("上次停下时在问用户：" + "；".join(a["question"] for a in asks)
++            out.append("上次停下时问过用户：" + "；".join(a["question"] for a in asks)
+                        + '。已经了结的，写明怎么了结：--resolved "<说明>"')
+         if task["record"]:
+             status = record_status(task["record"])

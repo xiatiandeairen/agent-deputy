@@ -2,7 +2,7 @@
 """无头跑一个 agent-deputy 评测场景。
 
 用法：run.py <测试根目录> <场景 id> [skill 目录]
-- 把 skill 复制成 <根>/.claude/skills/agent-deputy-sbx，状态目录改到 <根>/state，名字改成 agent-deputy-sbx。
+- 把 skill 复制成 <根>/.claude/skills/agent-deputy-sbx，名字改成 agent-deputy-sbx；`ad` 用本仓库的，登记写到 <根>/state。
 - 按 evals.json 里该场景的 turns 依次说话：after 为 "result" 的等上一轮结束再说，"seconds:N" 的在上一句之后 N 秒说（会话正忙时插话），"now" 的紧接着说。
 - 说完最后一句后，再出现一次 result 且 15 分钟没有新输出，就结束会话。
 环境变量：AD_EVAL_MAX_USD 花费上限（美元），AD_EVAL_IDLE 说完后静默多少秒算结束（默认 900）。
@@ -29,11 +29,8 @@ def install_skill(root, src):
     if dst.exists():
         shutil.rmtree(dst)
     shutil.copytree(src, dst)
-    state = root / "state" / "agent-deputy"
-    state.mkdir(parents=True, exist_ok=True)
     for f in dst.rglob("*.md"):
         t = f.read_text()
-        t = t.replace("~/.local/state/agent-deputy", str(state))
         t = re.sub(r"^name: agent-deputy$", "name: agent-deputy-sbx", t, flags=re.M)
         t = t.replace("/agent-deputy ", "/agent-deputy-sbx ")
         f.write_text(t)
@@ -51,7 +48,8 @@ def main():
     install_skill(root, skill)
     turns = [dict(t, text=t["text"].replace("ROOT", str(root))) for t in case["turns"]]
 
-    env = dict(os.environ, PATH=f"{HERE.parents[1] / 'cli'}:{os.environ['PATH']}")
+    env = dict(os.environ, PATH=f"{HERE.parents[1] / 'cli'}:{os.environ['PATH']}",
+               AGENT_DEPUTY_STATE=str(root / "state"))
     settings = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}}
     p = subprocess.Popen(
         ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -63,6 +61,7 @@ def main():
     last_out = [time.time()]
     results = [0]
     final = [""]
+    commands = []
     out = open(root / "out.jsonl", "w")
     lock = threading.Lock()
 
@@ -77,6 +76,9 @@ def main():
                 continue
             if ev.get("type") == "result":
                 results[0] += 1
+            if ev.get("type") == "assistant":
+                commands.extend(c["input"].get("command", "") for c in ev["message"].get("content", [])
+                                if c.get("type") == "tool_use")
             if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
                 texts = [c.get("text", "") for c in ev["message"].get("content", []) if c.get("type") == "text"]
                 if any(texts):
@@ -90,6 +92,10 @@ def main():
         t = turns[i]
         if str(t.get("after", "")).startswith("seconds:"):
             time.sleep(int(t["after"].split(":")[1]))
+        elif str(t.get("after", "")).startswith("tool:"):  # 某条命令一发出就插话，不受快慢影响
+            want = t["after"].split(":", 1)[1]
+            while not any(want in c for c in commands) and p.poll() is None and time.time() - start < HARD_LIMIT:
+                time.sleep(0.5)
         elif t.get("after") == "result" and i > 0:
             while results[0] <= sent_results and p.poll() is None and time.time() - start < HARD_LIMIT:
                 time.sleep(2)

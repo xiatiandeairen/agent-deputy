@@ -1,204 +1,698 @@
 #!/usr/bin/env python3
-"""ad: facts agent-deputy needs before it deletes a site (worktree + task branch).
+"""登记 agent 手上的每件活：做到哪、在等用户答什么、用户批过什么。看板和 agent 都从这里读。
 
-    ad sites [--repo DIR] [--target REMOTE_REF]... [PATH...]
+  ad start "<标题>"                         接到活就登记，得到编号
+  ad stop <件> "<为什么停>"                 停下了，活没完，也不用用户出手
+  ad stop <件> --ask "<要用户答什么>"       停下了，等用户答或动手
+  ad end <件>                               做完了；用户说不做了加 --drop "<原话>"
+  ad auth <件>... --allow "<动作>" --said "<原话>"   用户提前批准了以后才做的动作；收紧用 --deny
+  ad list [<件>]                            全部的活；带编号看一件的详情和授权
 
-Prints JSON lines: first a `control` line, then one line per site. It deletes nothing
-and decides nothing beyond `recoverable` (the site can be rebuilt exactly from the
-remote); whether a site is still in use is left to the caller.
-
-Sites are the worktrees under <repo>/.agents/deputy/worktrees/, plus any PATH given
-(for sites a project tool created elsewhere). Targets are the --target refs (remote refs
-only: a local line does not count as delivered) plus every
-remote long-lived line (main, master, develop/*, release/*).
+每次停下前都用 stop 或 end 登记此刻的真实情况，新的盖掉旧的。自己能接着做的不要停。
+对外动作（推送、合并、发消息）前，用 ad list <件> 看授权。
+状态由 ad 按登记的内容和会话的情况算出来：在做、等你、停下了、中断了（会话关了，活没完）。
+每个命令的写法看 ad <命令> --help，输出里写了下一步。
+退出码：0 成功；3 写法不对或条件不满足，什么也没改；1 读不到要用的东西。
 """
 
 import argparse
+import concurrent.futures
+import contextlib
+import fcntl
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
-SITES_DIR = Path(".agents/deputy/worktrees")
-RECENT_MINUTES = 24 * 60
+# AGENT_DEPUTY_STATE is for tests and evaluations only.
+STATE = Path(os.environ.get("AGENT_DEPUTY_STATE") or Path.home() / ".local/state/agent-deputy")
+TASKS = STATE / "tasks"
+WORDS = {"working": "在做", "asking": "等你", "stopped": "停下了", "interrupted": "中断了"}
+ORDER = ["asking", "working", "stopped", "interrupted"]
 
 
-def git(cwd, *args, check=True):
+class Refused(Exception):
+    """The command cannot be done as given; nothing was changed."""
+
+
+class Unreadable(Exception):
+    """Something needed for an answer could not be read."""
+
+
+def now():
+    # The form Claude Code uses in transcripts, so that the two compare as text.
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def one_line(text, what):
+    text = " ".join(text.split())
+    if not text:
+        raise Refused(f"{what}是空的")
+    return text
+
+
+# --- The files -------------------------------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def locked():
+    TASKS.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def write_file(path, text):
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def save(task):
+    task["updated"] = now()
+    write_file(TASKS / f"{task['id']}.json", json.dumps(task, ensure_ascii=False, indent=1) + "\n")
+
+
+def parse(text):
+    """A task as `save` wrote it; anything else is an error, never a task with holes."""
+    task = json.loads(text)
+    for key, kind in {"id": str, "title": str, "session": dict, "worktrees": list, "auth": list}.items():
+        if not isinstance(task[key], kind):
+            raise ValueError(key)
+    session = task["session"]
+    if not isinstance(session["id"], str):
+        raise ValueError("session")
+    [session[key] for key in ("config_dir", "cwd", "claude", "app", "pid_started", "tmux_socket")]
+    if not isinstance(session["pid"], (int, type(None))) or not isinstance(session["seen"], (int, float)):
+        raise ValueError("session")
+    if task["stop"] is not None:
+        [(ask["question"], ask["recommend"], ask["blocks"]) for ask in task["stop"]["asks"]]
+        task["stop"]["reason"], task["stop"]["at"], task["stop"]["report"], task["stop"]["transcript"]
+    [(tree["path"], tree["repo"]) for tree in task["worktrees"]]
+    [(entry["allow"], entry["action"], entry["said"]) for entry in task["auth"]]
+    task["repo"], task["cwd"], task["record"], task["baseline"], task["not_mine"], task["updated"]
+    return task
+
+
+def load(task_id):
+    path = TASKS / f"{task_id}.json"
+    if not re.fullmatch(r"\d{4}-\d{2,}", task_id) or not path.exists():
+        raise Refused(f"没有 {task_id} 这件活：编号写错了，或者已经结束。ad list 看全部")
+    try:
+        return parse(path.read_text())
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Unreadable(f"{task_id} 的登记读不懂（{path}：{e!r}）") from e
+
+
+def load_all():
+    """Every task, and the files that could not be read."""
+    tasks, broken = [], []
+    try:
+        paths = sorted(p for p in TASKS.iterdir() if p.suffix == ".json" and not p.name.startswith("."))
+    except FileNotFoundError:
+        return [], []
+    for path in paths:
+        try:
+            tasks.append(parse(path.read_text()))
+        except FileNotFoundError:
+            continue  # ended a moment ago
+        except (OSError, ValueError, KeyError, TypeError):
+            broken.append(path)
+    return tasks, broken
+
+
+def new_id():
+    """MMDD-NN. A number is never given out twice a day, so an old one cannot hit somebody else's task."""
+    day, last = datetime.now().strftime("%m%d"), STATE / "last-id"
+    match = re.fullmatch(r"(\d{4})-(\d+)", last.read_text().strip()) if last.exists() else None
+    n = int(match[2]) if match and match[1] == day else 0
+    while True:
+        n += 1
+        task_id = f"{day}-{n:02}"
+        if not (TASKS / f"{task_id}.json").exists():
+            write_file(last, task_id + "\n")
+            return task_id
+
+
+# --- Git -------------------------------------------------------------------------------------------------------
+
+
+def git(cwd, *args):
     p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
-    if check and p.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip() or p.returncode}")
-    return p
+    return p.stdout if p.returncode == 0 else None
 
 
-def lines(cwd, *args):
-    return [l for l in git(cwd, *args).stdout.splitlines() if l]
+def main_checkout(path):
+    common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        return None
+    common = Path(common.strip())
+    return os.path.realpath(common.parent if common.name == ".git" else common)
 
 
-def real(path):
-    return os.path.realpath(path)
+def worktrees_of(repo):
+    """Paths of all worktrees; none when the repository itself is gone."""
+    if repo is None or not os.path.exists(repo):
+        return []
+    out = git(repo, "worktree", "list", "--porcelain")
+    if out is None:
+        raise Unreadable(f"读不到 {repo} 有哪些 worktree")
+    return [os.path.realpath(l[len("worktree "):]) for l in out.splitlines() if l.startswith("worktree ")]
 
 
-def repo_root(start):
-    common = git(start, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    p = Path(common)
-    return p.parent if p.name == ".git" else p
+def add_worktrees(task, paths):
+    for path in paths:
+        path = os.path.realpath(path)
+        repo = main_checkout(path) if os.path.isdir(path) else None
+        if repo is None or path not in worktrees_of(repo):
+            raise Refused(f"{path} 不是一个 worktree：先建好再登记")
+        if path == repo:
+            raise Refused(f"{path} 是仓库的主目录，不是 worktree")
+        if path not in [tree["path"] for tree in task["worktrees"]]:
+            task["worktrees"].append({"path": path, "repo": repo})
 
 
-def long_lived(ref):
-    _, _, branch = ref.partition("/")
-    return branch in ("main", "master") or branch.startswith(("develop/", "release/"))
-
-
-def targets(repo, extra):
-    """Remote refs to compare against. A local branch never counts: work merged only
-    into a local line is not on the remote yet and would be lost with the site."""
-    given = []
-    for r in extra:
-        short = r.removeprefix("refs/remotes/")
-        if git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{short}", check=False).returncode != 0:
-            raise RuntimeError(f"--target {r} is not a remote ref (write it like origin/develop/1.37)")
-        given.append(short)
-    refs = lines(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
-    return list(dict.fromkeys([*given, *(r for r in refs if long_lived(r))]))
-
-
-def deputy_sites(repo):
-    base = real(repo / SITES_DIR) + os.sep
-    out = []
-    for l in lines(repo, "worktree", "list", "--porcelain"):
-        if l.startswith("worktree "):
-            path = real(l[len("worktree "):])
-            if path.startswith(base):
-                out.append(path)
-    return out
-
-
-def cwd_processes():
-    """pid, command and working directory of every process lsof can see."""
-    p = subprocess.run(["lsof", "-a", "-d", "cwd", "-F", "pcn"], capture_output=True, text=True)
-    procs, cur = [], {}
-    for l in p.stdout.splitlines():
-        tag, val = l[:1], l[1:]
-        if tag == "p":
-            cur = {"pid": int(val)}
-        elif tag == "c":
-            cur["command"] = val
-        elif tag == "n" and "pid" in cur:
-            procs.append({**cur, "cwd": real(val)})
-    return procs
-
-
-def inside(procs, path):
-    path = real(path)
+def left_over(task):
+    """Registered worktrees that are still there, or that git still lists."""
     return [
-        {"pid": p["pid"], "command": p.get("command", "")}
-        for p in procs
-        if p["cwd"] == path or p["cwd"].startswith(path + os.sep)
+        tree["path"] for tree in task["worktrees"]
+        if os.path.exists(tree["path"]) or tree["path"] in worktrees_of(tree["repo"])
     ]
 
 
-def modified_recently(path):
-    p = subprocess.run(
-        ["find", str(path), "-mmin", f"-{RECENT_MINUTES}", "-print", "-quit"],
-        capture_output=True, text=True,
-    )
-    return bool(p.stdout.strip())
+# --- Claude Code sessions --------------------------------------------------------------------------------------
 
 
-def control_checks():
-    """Run the checks that could fail silently on things they must hit."""
-    with tempfile.TemporaryDirectory(prefix="ad-control-") as d:
-        Path(d, "touched").write_text("")
-        recent_ok = modified_recently(d)
-        proc = subprocess.Popen(["sleep", "30"], cwd=d)
-        try:
-            time.sleep(0.2)
-            procs_ok = any(p["pid"] == proc.pid for p in inside(cwd_processes(), d))
-        finally:
-            proc.kill()
-            proc.wait()
-    return procs_ok, recent_ok
+def started_at(pid):
+    """None when it cannot be told: a sandboxed session may not run ps."""
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                           env={**os.environ, "LC_ALL": "C"})
+    except OSError:
+        return None
+    return p.stdout.strip() or None
 
 
-def merged(site, refs):
-    for t in refs:
-        if not lines(site, "rev-list", "HEAD", "--not", t):
-            return t, "ancestor"
-    for t in refs:
-        # git cherry skips merge commits, so a merge carrying its own changes would look
-        # equivalent; only plain commits can be matched patch by patch.
-        if lines(site, "rev-list", "--merges", "HEAD", "--not", t):
-            continue
-        if not [l for l in lines(site, "cherry", t, "HEAD") if l.startswith("+")]:
-            return t, "patch-equivalent"
-    return None, None
+def current_session():
+    env = os.environ
+    if not env.get("CLAUDE_CODE_SESSION_ID"):
+        raise Refused("认不出是哪个会话（没有 CLAUDE_CODE_SESSION_ID）：只能在 Claude Code 会话里登记")
+    pid = int(env["CLAUDE_PID"]) if env.get("CLAUDE_PID", "").isdigit() else None
+    id, config_dir = env["CLAUDE_CODE_SESSION_ID"], env.get("CLAUDE_CONFIG_DIR") or None
+    return {
+        "id": id,
+        "config_dir": config_dir,
+        "cwd": folder_of(id, config_dir) or os.getcwd(),
+        "claude": env.get("CLAUDE_CODE_EXECPATH") or None,
+        "app": "desktop" if "desktop" in env.get("CLAUDE_CODE_ENTRYPOINT", "") else "terminal",
+        "pid": pid,
+        "pid_started": started_at(pid) if pid else None,
+        "seen": time.time(),
+        "tmux_socket": env["TMUX"].split(",")[0] if env.get("TMUX") else None,
+    }
 
 
-def submodule_local(site):
-    """Initialized submodules (recursively) holding commits no remote has."""
-    paths = lines(site, "submodule", "foreach", "--recursive", "--quiet", "echo $displaypath")
+def process_runs(session):
+    pid = session["pid"]
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    started = started_at(pid)
+    if started is None:
+        return True
+    if session["pid_started"]:
+        return started == session["pid_started"]
+    # Registered where ps could not be run: a process younger than that only has the same number.
+    return time.mktime(time.strptime(started, "%a %b %d %H:%M:%S %Y")) <= session["seen"]
+
+
+def ask_claude(config_dir, program):
+    """The sessions one account has open, as `claude agents --json` reports them; None when it cannot say."""
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    if config_dir:
+        env["CLAUDE_CONFIG_DIR"] = config_dir
+    program = shutil.which("claude") or (program if program and os.access(program, os.X_OK) else None)
+    if not program:
+        return None
+    try:
+        p = subprocess.run([program, "agents", "--json"], capture_output=True, text=True, env=env, timeout=25,
+                           stdin=subprocess.DEVNULL)
+        return {s["sessionId"]: {"pid": s.get("pid"), "status": s.get("status")} for s in json.loads(p.stdout)}
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def live_sessions(tasks):
+    """By account: its open sessions. The accounts are asked at the same time, each takes seconds."""
+    accounts = {t["session"]["config_dir"]: t["session"]["claude"] for t in tasks}
+    if not accounts:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(len(accounts)) as pool:
+        return dict(zip(accounts, pool.map(lambda a: ask_claude(*a), accounts.items())))
+
+
+def folder_of(id, config_dir):
+    """Where the session was started, the only folder it can be resumed from; a command may run elsewhere."""
+    source = transcript({"id": id, "config_dir": config_dir})
+    try:
+        with open(source["path"]) if source else contextlib.nullcontext([]) as f:
+            for line in f:
+                if '"cwd"' in line and (cwd := json.loads(line).get("cwd")):
+                    return cwd
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def transcript(session):
+    root = Path(session["config_dir"] or Path.home() / ".claude") / "projects"
+    found = sorted(root.glob(f"*/{session['id']}.jsonl"), key=lambda p: p.stat().st_mtime)
+    return {"path": str(found[-1]), "size": found[-1].stat().st_size} if found else None
+
+
+def is_answer(entry, since):
+    """Whether this line of a transcript is the user speaking, rather than a finished job waking the session up."""
+    if entry.get("isMeta") or entry.get("isSidechain") or entry.get("timestamp", "") <= since:
+        return False
+    if entry.get("type") == "attachment":  # said while the session was busy
+        said = entry["attachment"]
+        return said.get("type") == "queued_command" and (said.get("origin") or {}).get("kind") == "human"
+    if entry.get("type") != "user":
+        return False
+    result = entry.get("toolUseResult")
+    if isinstance(result, dict) and "answers" in result:  # the question dialog
+        return True
+    origin = entry.get("origin")
+    return origin.get("kind") == "human" if isinstance(origin, dict) else entry.get("promptSource") == "sdk"
+
+
+def has_answered(stop):
+    """Whether the user said anything since `stop`. The format of transcripts is Claude Code's own business, so
+    whatever is not understood counts as no answer: the question stays in sight."""
+    source = stop.get("transcript")
+    if not source:
+        return False
+    try:
+        with open(source["path"], "rb") as f:
+            if os.fstat(f.fileno()).st_size >= source["size"]:
+                f.seek(source["size"])
+            for line in f:
+                with contextlib.suppress(ValueError, AttributeError, TypeError):
+                    if is_answer(json.loads(line), stop["at"]):
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def is_open(session, listed):
+    """The session of a headless run is not listed: then all there is to go by is its process, unless that has
+    moved on to another session."""
+    return session["id"] in listed or (
+        process_runs(session) and session["pid"] not in [other["pid"] for other in listed.values()])
+
+
+def state_of(task, accounts):
+    """working, asking, stopped or interrupted, and the pid of the session."""
+    session, stop = task["session"], task["stop"]
+    listed = accounts.get(session["config_dir"])
+    if listed is None:
+        raise Unreadable("读不到会话状态")
+    if not is_open(session, listed):
+        return "interrupted", None
+    found = listed.get(session["id"], {"pid": session["pid"], "status": "busy"})
+    if found["status"] is None:
+        raise Unreadable("读不到会话状态")
+    pid, busy = found["pid"], found["status"] != "idle"
+    if stop and stop["asks"]:
+        # Busy alone does not mean the user answered: a job in the background keeps a session busy too.
+        return ("working" if busy and has_answered(stop) else "asking"), pid
+    return ("working" if busy else "stopped"), pid
+
+
+def claim(task):
+    """Only the session that does the work may write; another one takes over once that session is closed."""
+    session, old = current_session(), task["session"]
+    if session["id"] == old["id"] or (session["pid"] == old["pid"] and process_runs(old)):
+        task["session"] = session  # the same conversation, or what followed it in the same window
+        return None
+    listed = live_sessions([task])[old["config_dir"]]
+    if listed is None and not process_runs(old):
+        raise Unreadable("读不到原来的会话还开没开着，没有改")
+    if process_runs(old) if listed is None else is_open(old, listed):
+        raise Refused(f"{task['id']} 归另一个还开着的会话，没有改：到那个会话里处理，或请用户先关掉它")
+    task["session"] = session
+    return "原来的会话已经关了，这件活由本会话接手"
+
+
+# --- Commands --------------------------------------------------------------------------------------------------
+
+
+def existing_file(path, what):
+    if not os.path.isfile(path):
+        raise Refused(f"找不到{what} {path}")
+    return os.path.realpath(path)
+
+
+def update(task, args):
+    if args.record:
+        task["record"] = existing_file(args.record, "执行记录")
+    add_worktrees(task, args.worktree)
+
+
+def start(args):
+    if re.fullmatch(r"\d{4}-\d{2,}", args.title):
+        return add_to(args)
+    with locked():
+        session, cwd = current_session(), os.getcwd()
+        repo = main_checkout(cwd)
+        task = {
+            "id": "", "title": one_line(args.title, "标题"), "session": session, "cwd": cwd, "repo": repo,
+            "record": None, "worktrees": [], "baseline": worktrees_of(repo), "not_mine": [], "stop": None,
+            "auth": [], "started": now(),
+        }
+        update(task, args)
+        others = [t for t in load_all()[0] if t["session"]["id"] == session["id"]]
+        task["id"] = new_id()
+        save(task)
+    print(f"已登记 {task['id']}｜在做｜{task['title']}")
+    for other in others:
+        print(f"本会话还有没结束的：{other['id']}｜{other['title']}")
+    print(f"停下前更新：ad stop {task['id']} …；做完：ad end {task['id']}")
+
+
+def add_to(args):
+    """What was made after the task was registered; where it stands stays as it was."""
+    if not (args.record or args.worktree):
+        raise Refused(f"{args.title} 登记过了。要补的写上 --worktree 或 --record")
+    with locked():
+        task = load(args.title)
+        note = claim(task)
+        update(task, args)
+        save(task)
+    print("\n".join([*([note] if note else []), f"已补上 {task['id']}｜{task['title']}"]))
+
+
+def stop(args):
+    if not args.ask and args.reason is None:
+        raise Refused('写上为什么停：ad stop <件> "<原因>"；要用户答或动手的用 --ask "<问题>"')
+    if args.ask and args.reason is not None:
+        raise Refused("原因和 --ask 只写一个：要用户出手的写进 --ask，其余的写原因")
+    with locked():
+        task = load(args.id)
+        note = claim(task)
+        update(task, args)
+        before = task["stop"]["asks"] if task["stop"] and not has_answered(task["stop"]) else []
+        dropped = [a["question"] for a in before if a["question"] not in [new["question"] for new in args.ask]]
+        source = transcript(task["session"])
+        task["stop"] = {
+            "at": now(), "reason": one_line(args.reason, "原因") if args.reason is not None else None,
+            "asks": args.ask, "report": existing_file(args.report, "报告") if args.report else None,
+            "transcript": source,
+        }
+        save(task)
+    if note:
+        print(note)
+    if args.ask:
+        print(f"已登记 {task['id']}｜等你｜{len(args.ask)} 个问题")
+        print("用户答了就接着做；下次停下前再登记一次，新的会盖掉这次的")
+    else:
+        print(f"已登记 {task['id']}｜停下了｜{task['stop']['reason']}")
+        print("如果其实是要用户出手，改用 --ask；如果自己能接着做，就别停")
+    if dropped:
+        print("上次问的这些没看到用户回话，这次也没写，已经盖掉；还要用户答的，连同这次的重新登记一遍："
+              + "；".join(dropped))
+
+
+def record_status(path):
+    try:
+        text = Path(path).read_text()
+    except (OSError, ValueError):
+        return None
+    head = "\n".join(line for line in text.split("\n## ")[0].splitlines() if not line.startswith("#"))
+    found = re.search(r"状态\s*[:：]\s*`?([A-Za-z]+)", head)
+    return found[1] if found else ""
+
+
+def problems(task, args):
+    """Why the task cannot leave the board yet."""
     out = []
-    for sub in paths:
-        commits = lines(Path(site, sub), "rev-list", "HEAD", "--not", "--remotes")
-        if commits:
-            out.append({"path": sub, "local_only": commits})
+    if args.drop is None:
+        asks = task["stop"]["asks"] if task["stop"] else []
+        if asks and not args.resolved:
+            out.append("上次停下时在问用户：" + "；".join(a["question"] for a in asks)
+                       + '。已经了结的，写明怎么了结：--resolved "<说明>"')
+        if task["record"]:
+            status = record_status(task["record"])
+            if status is None:
+                out.append(f"找不到执行记录 {task['record']}。换了位置的，用 --record <新位置> 指明")
+            elif status != "done":
+                out.append(f"执行记录的状态是 {status or '空的'}，不是 done：{task['record']}。先做完结束检查")
+    for path in left_over(task):
+        gone = not os.path.exists(path)
+        out.append(f"worktree 还在：{path}" + ("（目录没了，git 里还有登记，跑 git worktree prune）" if gone else "")
+                   + "。先删掉；里面有没提交的或找不回的东西，先用 stop --ask 问用户")
+    known = {*task["baseline"], *task["not_mine"]}
+    known |= {tree["path"] for other in load_all()[0] for tree in other["worktrees"]}
+    known |= {tree["path"] for tree in task["worktrees"]}
+    for path in worktrees_of(task["repo"]):
+        if path not in known:
+            out.append(f"开工后多了一个没人认领的 worktree：{path}。是这件活建的就删掉，不是就加 --not-mine {path}")
     return out
 
 
-def describe(site, refs, fetch_ok, procs, procs_ok):
-    s = {"path": site}
-    try:
-        s["branch"] = git(site, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip() or None
-        s["head"] = git(site, "rev-parse", "HEAD").stdout.strip()
-        status = git(site, "status", "--porcelain=v1", "--untracked-files=all").stdout.splitlines()
-        s["untracked"] = [l[3:] for l in status if l.startswith("?? ")]
-        s["changes"] = [l for l in status if not l.startswith("?? ")]
-        s["local_only"] = lines(site, "rev-list", "HEAD", "--not", "--remotes")
-        s["submodules_local_only"] = submodule_local(site)
-        into, via = merged(site, refs) if fetch_ok and refs else (None, None)
-        s["merged"] = into is not None
-        s["merged_into"], s["merged_via"] = into, via
-        s["processes"] = inside(procs, site) if procs_ok else None
-        s["modified_within_24h"] = modified_recently(site)
-        s["recoverable"] = (s["merged"] and not s["untracked"] and not s["changes"]
-                            and not s["submodules_local_only"])
-        s["error"] = None
-    except RuntimeError as e:
-        s.update(recoverable=False, error=str(e))
-    return s
+def end(args):
+    with locked():
+        task = load(args.id)
+        claim(task)
+        if args.record:
+            task["record"] = existing_file(args.record, "执行记录")
+        for said in (args.drop, args.resolved):
+            if said is not None:
+                one_line(said, "说明")
+        task["not_mine"] += [os.path.realpath(p) for p in args.not_mine]
+        if found := problems(task, args):
+            raise Refused("\n".join([f"{task['id']} 没有结束，还留在看板上：", *("- " + p for p in found)]))
+        (TASKS / f"{task['id']}.json").unlink()
+    print(f"{task['id']} {'不做了' if args.drop is not None else '已完成'}，从看板上消失")
 
 
-def sites_cmd(args):
-    repo = repo_root(args.repo)
-    fetch_ok = git(repo, "fetch", "--all", "--prune", "--quiet", check=False).returncode == 0
-    refs = targets(repo, args.target)
-    procs_ok, recent_ok = control_checks()
-    procs = cwd_processes() if procs_ok else []
-    paths = list(dict.fromkeys([*deputy_sites(repo), *(real(p) for p in args.paths)]))
-    print(json.dumps({"control": {
-        "repo": str(repo), "fetch_ok": fetch_ok, "targets": refs,
-        "processes_check": procs_ok, "recent_check": recent_ok,
-    }}, ensure_ascii=False))
-    for path in paths:
-        print(json.dumps(describe(path, refs, fetch_ok, procs, procs_ok), ensure_ascii=False))
-    return 0
+def auth(args):
+    if not args.decisions:
+        raise Refused('写上动作：--allow "<动作>" 或 --deny "<动作>"')
+    with locked():
+        tasks = [load(i) for i in dict.fromkeys(args.ids)]
+        said = one_line(args.said, "用户的原话")
+        for task in tasks:
+            claim(task)
+            task["auth"] += [{"at": now(), "allow": allow, "action": action, "said": said}
+                             for allow, action in args.decisions]
+        for task in tasks:
+            save(task)
+    for task in tasks:
+        print(f"{task['id']}｜{task['title']}")
+        print_auth(task)
+
+
+def print_auth(task):
+    print("  授权（后面的优先）：" + ("" if task["auth"] else "没有登记过"))
+    for entry in task["auth"]:
+        print(f"    {'允许' if entry['allow'] else '不许'} {entry['action']}（“{entry['said']}”）")
+
+
+def describe(task, accounts):
+    """What the board needs to know about a task, and nothing about how it is stored."""
+    state, pid = state_of(task, accounts)
+    stop, session = task["stop"] or {}, task["session"]
+    asking = state == "asking" or (state == "interrupted" and stop and not has_answered(stop))
+    return {
+        "id": task["id"], "title": task["title"], "state": state,
+        "project": os.path.basename(task["repo"] or task["cwd"]),
+        "asks": stop.get("asks", []) if asking else [],
+        "reason": stop.get("reason") if state in ("stopped", "interrupted") else None,
+        "report": stop.get("report") if state != "working" and os.path.isfile(stop.get("report") or "") else None,
+        "record": task["record"], "auth": task["auth"],
+        "worktrees": [t["path"] for t in task["worktrees"] if os.path.exists(t["path"])],
+        "updated": task["updated"],
+        "session": {"id": session["id"], "app": session["app"], "pid": pid, "cwd": session["cwd"],
+                    "config_dir": session["config_dir"], "tmux_socket": session["tmux_socket"]},
+    }
+
+
+def print_task(task, mine, full):
+    line = f"{task['id']}｜{WORDS[task['state']]}｜{task['title']}（{task['project']}）"
+    print(line + ("｜本会话" if mine else ""))
+    for ask in task["asks"]:
+        print(f"  问：{ask['question']}")
+        if ask["recommend"]:
+            print(f"    推荐：{ask['recommend']}")
+        if ask["blocks"]:
+            print(f"    不答会卡住：{ask['blocks']}")
+    if task["state"] == "stopped" or task["reason"]:
+        print(f"  原因：{task['reason'] or '没说'}")
+    for path in task["worktrees"]:
+        print(f"  worktree 还在：{path}")
+    if full:
+        for name, key in (("报告", "report"), ("执行记录", "record")):
+            if task[key]:
+                print(f"  {name}：{task[key]}")
+        print_auth(task)
+
+
+def list_tasks(args):
+    if args.id:
+        tasks, broken = [load(args.id)], []
+    else:
+        tasks, broken = load_all()
+    # The session that asks is open and busy; there is no need to ask Claude Code, which a sandbox may forbid.
+    me = None if args.json else os.environ.get("CLAUDE_CODE_SESSION_ID")
+    accounts = live_sessions([t for t in tasks if t["session"]["id"] != me])
+    shown, unknown = [], []
+    for task in tasks:
+        session = task["session"]
+        own = {session["config_dir"]: {me: {"pid": session["pid"], "status": "busy"}}}
+        try:
+            shown.append(describe(task, own if session["id"] == me else accounts))
+        except Unreadable:
+            unknown.append(task)
+    shown.sort(key=lambda t: t["updated"], reverse=True)
+    shown.sort(key=lambda t: ORDER.index(t["state"]))
+    if args.json:
+        print(json.dumps({"tasks": shown, "unreadable": len(broken) + len(unknown)}, ensure_ascii=False))
+        return 0
+    for task in shown:
+        mine = task["session"]["id"] == me
+        print_task(task, mine, full=mine or bool(args.id))
+    for task in unknown:
+        print(f"{task['id']}｜读不到会话状态｜{task['title']}")
+        for ask in task["stop"]["asks"] if task["stop"] else []:
+            print(f"  上次停下时问：{ask['question']}")
+        for tree in task["worktrees"]:
+            print(f"  worktree：{tree['path']}")
+        print_auth(task)
+    for path in broken:
+        print(f"读不懂的登记：{path}")
+    if not (shown or unknown or broken):
+        print("没有登记的活")
+    return 1 if unknown or broken else 0
+
+
+# --- Command line ----------------------------------------------------------------------------------------------
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(3, f"ad: {message}\n看 {self.prog} --help\n")
+
+
+class Ask(argparse.Action):
+    """--recommend and --blocks belong to the --ask before them."""
+
+    def __call__(self, parser, namespace, value, option=None):
+        value = " ".join(value.split())
+        if not value:
+            parser.error(f"{option} 是空的")
+        if option == "--ask":
+            namespace.ask = [*namespace.ask, {"question": value, "recommend": None, "blocks": None}]
+        elif not namespace.ask:
+            parser.error(f"{option} 写在它说的那个 --ask 后面")
+        else:
+            namespace.ask[-1][option[2:]] = value
+
+
+class Decision(argparse.Action):
+    def __call__(self, parser, namespace, value, option=None):
+        value = " ".join(value.split())
+        if not value:
+            parser.error(f"{option} 是空的")
+        namespace.decisions = [*namespace.decisions, (option == "--allow", value)]
+
+
+def parser():
+    ap = Parser(prog="ad", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True, metavar="<命令>", parser_class=Parser)
+
+    def command(name, run, text):
+        p = sub.add_parser(name, help=text.splitlines()[0], description=text,
+                           formatter_class=argparse.RawDescriptionHelpFormatter)
+        p.set_defaults(run=run)
+        return p
+
+    def extras(p):
+        p.add_argument("--record", metavar="<路径>", help="这件活的执行记录；结束时它的状态要是 done")
+        p.add_argument("--worktree", metavar="<路径>", action="append", default=[],
+                       help="为这件活建的 worktree，建好就登记，可写多次；没删掉就结束不了")
+
+    p = command("start", start, """接到活就登记，得到编号；一件活一次
+后来才建的 worktree、才有的执行记录，写编号补上，不改它此刻的状态。
+
+  ad start "登录超时没有提示"
+  ad start 1223-04 --worktree <路径> --record <路径>""")
+    p.add_argument("title", metavar="<标题或件>", help="标题：用户一眼认得出是哪件活")
+    extras(p)
+
+    p = command("stop", stop, """停下了，活没完：写此刻的全部情况，盖掉上一次的
+要用户答或动手的用 --ask，几件事写几次；用户不用出手的只写原因。两种只能选一种。
+
+  ad stop 1223-04 --ask "重试还是直接报错" --recommend "重试一次" --blocks "剩下两条验收"
+  ad stop 1223-04 "等另一个会话迁移完约束\"""")
+    p.add_argument("id", metavar="<件>")
+    p.add_argument("reason", metavar="<为什么停>", nargs="?")
+    p.add_argument("--ask", metavar="<问题>", action=Ask, default=[], help="要用户答什么或做什么")
+    p.add_argument("--recommend", metavar="<选哪个>", action=Ask, help="你推荐的答案，跟在 --ask 后面")
+    p.add_argument("--blocks", metavar="<什么>", action=Ask, help="不答会卡住什么，跟在 --ask 后面")
+    p.add_argument("--report", metavar="<路径>", help="请用户看的报告或成品，看板上能直接打开")
+    extras(p)
+
+    p = command("end", end, """做完了，从看板上消失；用户说不做了加 --drop
+有一条不满足就拒绝，并写明差哪条：问用户的事都了结了；执行记录是 done；为它建的 worktree 都删了。""")
+    p.add_argument("id", metavar="<件>")
+    p.add_argument("--resolved", metavar="<说明>", help="上次问用户的事是怎么了结的")
+    p.add_argument("--drop", metavar="<原话>", help="用户说不做了的原话；不看问题和执行记录，worktree 照样要删")
+    p.add_argument("--record", metavar="<路径>", help="执行记录换了位置时指明")
+    p.add_argument("--not-mine", metavar="<路径>", action="append", default=[], help="不是这件活建的 worktree")
+
+    p = command("auth", auth, """登记用户对以后才做的动作说的话：批准用 --allow，收紧用 --deny
+当场批准、当场就做的不用登记。算不算在授权内由你判断，这里只如实记下和列出。
+
+  ad auth 1223-04 1223-05 --allow "合入 main 并推送" --said "做完直接推"
+  ad auth 1223-04 --deny "推送" --said "先别推送\"""")
+    p.add_argument("ids", metavar="<件>", nargs="+")
+    p.add_argument("--allow", metavar="<动作>", action=Decision, dest="decisions", default=[], help="可写多次")
+    p.add_argument("--deny", metavar="<动作>", action=Decision, dest="decisions", help="可写多次")
+    p.add_argument("--said", metavar="<原话>", required=True)
+
+    p = command("list", list_tasks, "全部的活和状态；本会话的，或带编号看一件，还有授权")
+    p.add_argument("id", metavar="<件>", nargs="?")
+    p.add_argument("--json", action="store_true", help="给程序读：{tasks: [...], unreadable: 读不到的件数}")
+    return ap
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="ad", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("sites", help="facts needed before deleting deputy sites")
-    s.add_argument("--repo", default=".", help="any path inside the repository (default: .)")
-    s.add_argument("--target", action="append", default=[], help="remote ref the work was delivered to")
-    s.add_argument("paths", nargs="*", help="extra worktree paths to check")
-    args = ap.parse_args()
+    args = parser().parse_args()
     try:
-        return sites_cmd(args)
-    except RuntimeError as e:
+        return args.run(args) or 0
+    except Refused as e:
+        print(f"ad: {e}", file=sys.stderr)
+        return 3
+    except (Unreadable, OSError) as e:
         print(f"ad: {e}", file=sys.stderr)
         return 1
 
