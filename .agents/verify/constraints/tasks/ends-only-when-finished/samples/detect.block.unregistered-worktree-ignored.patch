@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -494,7 +494,7 @@
+@@ -496,7 +496,7 @@
      known |= {tree["path"] for tree in task["worktrees"]}
      repos = dict.fromkeys([task["repo"], *(tree["repo"] for tree in task["worktrees"])])
      for path in [path for repo in repos for path in worktrees_of(repo)]:

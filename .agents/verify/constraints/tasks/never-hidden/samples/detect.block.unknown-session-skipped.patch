@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -596,7 +596,7 @@
+@@ -598,7 +598,7 @@
      shown.sort(key=lambda t: t["updated"], reverse=True)
      shown.sort(key=lambda t: ORDER.index(t["state"]))
      if args.json:

@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -487,6 +487,8 @@
+@@ -489,6 +489,8 @@
                  out.append(f"执行记录的状态是 {status or '空的'}，不是 done：{task['record']}。先做完结束检查")
      for path in left_over(task):
          gone = not os.path.exists(path)

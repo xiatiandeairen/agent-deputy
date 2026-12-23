@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -476,7 +476,7 @@
+@@ -478,7 +478,7 @@
      out = []
      if args.drop is None:
          asks = task["stop"]["asks"] if task["stop"] else []
