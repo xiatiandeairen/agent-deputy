@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -342,7 +342,7 @@
+@@ -352,7 +352,7 @@
      pid, busy = found["pid"], found["status"] != "idle"
      if stop and stop["asks"]:
          # Busy alone does not mean the user answered: a job in the background keeps a session busy too.

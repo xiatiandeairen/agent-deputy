@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -464,7 +464,7 @@
+@@ -485,7 +485,7 @@
                  out.append(f"找不到执行记录 {task['record']}。换了位置的，用 --record <新位置> 指明")
              elif status != "done":
                  out.append(f"执行记录的状态是 {status or '空的'}，不是 done：{task['record']}。先做完结束检查")

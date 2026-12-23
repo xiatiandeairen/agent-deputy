@@ -340,6 +340,8 @@ class EndTest(Case):
         self.assertIn("不是 done", self.ad("end", id, "--resolved", "批准了", code=3))
         record.write_text("# 改掉 状态: done 的判断\n\n类型: bugfix · 状态: draft\n\n## 结果\n\n状态: done\n")
         self.ad("end", id, "--resolved", "批准了", code=3)
+        record.write_text("类型: bugfix · 来源: 会话（用户：“状态: done 才算”） · 状态: approved\n")
+        self.ad("end", id, "--resolved", "批准了", code=3)
         record.write_text("没有状态行\n")
         self.ad("end", id, "--resolved", "批准了", code=3)
         record.unlink()
@@ -375,6 +377,35 @@ class EndTest(Case):
         self.assertNotIn(str(old), out)
         self.ad("end", id, "--not-mine", tree)
         self.assertEqual(self.board(), [])
+
+    def test_av_ad_end_refuses_the_worktree_the_work_goes_on_in(self):
+        """It was there before the registration, but not as somebody else's."""
+        path = self.worktree()
+        id = self.start(cwd=path)
+        self.assertIn(str(path), self.ad("end", id, code=3))
+        self.ad("start", id, "--worktree", path)
+        self.ad("end", id, code=3)
+        self.git("worktree", "remove", path)
+        self.ad("end", id)
+
+    def test_other_repository_with_a_registered_worktree(self):
+        other = self.root / "other"
+        other.mkdir()
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null",
+                            "-C", other, *args], check=True, capture_output=True)
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "feat: start")
+        for name in ("old", "one", "two"):
+            if name == "one":
+                id = self.start()
+            git("worktree", "add", "-q", "-b", name, self.root / f"other-{name}")
+            if name == "one":
+                self.ad("start", id, "--worktree", self.root / "other-one")
+        git("worktree", "remove", self.root / "other-one")
+        out = self.ad("end", id, code=3)
+        self.assertIn("other-two", out)
+        self.assertNotIn("other-old", out)
 
     def test_worktree_of_another_task_does_not_block(self):
         first, tree = self.start("甲"), self.worktree()
@@ -431,6 +462,18 @@ class OwnerTest(Case):
         self.close("one")
         self.assertIn("接手", self.ad("stop", id, "--ask", "推吗", session="two"))
         self.assertEqual(self.board()[0]["session"]["id"], "two")
+
+    def test_answer_in_the_session_that_took_over(self):
+        self.say("one")
+        id = self.start()
+        self.ad("stop", id, "--ask", "推吗")
+        self.close("one")
+        self.open("two")
+        self.say("two", timestamp="2020-01-01T00:00:00.000Z")
+        self.ad("auth", id, "--deny", "推送", "--said", "先别推", session="two")
+        self.assertEqual(self.state(), "asking")
+        self.say("two")
+        self.assertEqual(self.state(), "working")
 
     def test_unknown_owner_is_left_alone(self):
         id = self.start()

@@ -1,7 +1,7 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -462,7 +462,7 @@
+@@ -483,7 +483,7 @@
              status = record_status(task["record"])
              if status is None:
                  out.append(f"找不到执行记录 {task['record']}。换了位置的，用 --record <新位置> 指明")

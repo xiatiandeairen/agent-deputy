@@ -16,6 +16,7 @@
 """
 
 import argparse
+import calendar
 import concurrent.futures
 import contextlib
 import fcntl
@@ -180,7 +181,16 @@ def add_worktrees(task, paths):
         if path == repo:
             raise Refused(f"{path} 是仓库的主目录，不是 worktree")
         if path not in [tree["path"] for tree in task["worktrees"]]:
+            if repo != task["repo"] and repo not in [tree["repo"] for tree in task["worktrees"]]:
+                task["baseline"] += [other for other in worktrees_of(repo) if other != path]
             task["worktrees"].append({"path": path, "repo": repo})
+
+
+def inside_worktree(path):
+    """The worktree, other than the main one, that this folder is in."""
+    top = git(path, "rev-parse", "--show-toplevel")
+    top = os.path.realpath(top.strip()) if top else None
+    return top if top != main_checkout(path) else None
 
 
 def left_over(task):
@@ -198,7 +208,7 @@ def started_at(pid):
     """None when it cannot be told: a sandboxed session may not run ps."""
     try:
         p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
-                           env={**os.environ, "LC_ALL": "C"})
+                           env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
     except OSError:
         return None
     return p.stdout.strip() or None
@@ -239,7 +249,7 @@ def process_runs(session):
     if session["pid_started"]:
         return started == session["pid_started"]
     # Registered where ps could not be run: a process younger than that only has the same number.
-    return time.mktime(time.strptime(started, "%a %b %d %H:%M:%S %Y")) <= session["seen"]
+    return calendar.timegm(time.strptime(started, "%a %b %d %H:%M:%S %Y")) <= session["seen"]
 
 
 def ask_claude(config_dir, program):
@@ -346,18 +356,26 @@ def state_of(task, accounts):
     return ("working" if busy else "stopped"), pid
 
 
+def move_to(task, session):
+    """What the user says in another session from now on is what answers the questions that are still open."""
+    if task["stop"] and session["id"] != task["session"]["id"]:
+        source = transcript(session)
+        task["stop"]["transcript"] = source and {**source, "size": 0}
+    task["session"] = session
+
+
 def claim(task):
     """Only the session that does the work may write; another one takes over once that session is closed."""
     session, old = current_session(), task["session"]
     if session["id"] == old["id"] or (session["pid"] == old["pid"] and process_runs(old)):
-        task["session"] = session  # the same conversation, or what followed it in the same window
+        move_to(task, session)  # the same conversation, or what followed it in the same window
         return None
     listed = live_sessions([task])[old["config_dir"]]
     if listed is None and not process_runs(old):
         raise Unreadable("读不到原来的会话还开没开着，没有改")
     if process_runs(old) if listed is None else is_open(old, listed):
         raise Refused(f"{task['id']} 归另一个还开着的会话，没有改：到那个会话里处理，或请用户先关掉它")
-    task["session"] = session
+    move_to(task, session)
     return "原来的会话已经关了，这件活由本会话接手"
 
 
@@ -381,10 +399,10 @@ def start(args):
         return add_to(args)
     with locked():
         session, cwd = current_session(), os.getcwd()
-        repo = main_checkout(cwd)
+        repo, here = main_checkout(cwd), inside_worktree(cwd)
         task = {
             "id": "", "title": one_line(args.title, "标题"), "session": session, "cwd": cwd, "repo": repo,
-            "record": None, "worktrees": [], "baseline": worktrees_of(repo), "not_mine": [], "stop": None,
+            "record": None, "worktrees": [], "baseline": [path for path in worktrees_of(repo) if path != here], "not_mine": [], "stop": None,
             "auth": [], "started": now(),
         }
         update(task, args)
@@ -392,6 +410,8 @@ def start(args):
         task["id"] = new_id()
         save(task)
     print(f"已登记 {task['id']}｜在做｜{task['title']}")
+    if here and here not in [tree["path"] for tree in task["worktrees"]]:
+        print(f"现在在 worktree {here} 里：是为这件活建的，用 ad start {task['id']} --worktree {here} 补上")
     for other in others:
         print(f"本会话还有没结束的：{other['id']}｜{other['title']}")
     print(f"停下前更新：ad stop {task['id']} …；做完：ad end {task['id']}")
@@ -445,9 +465,10 @@ def record_status(path):
         text = Path(path).read_text()
     except (OSError, ValueError):
         return None
-    head = "\n".join(line for line in text.split("\n## ")[0].splitlines() if not line.startswith("#"))
-    found = re.search(r"状态\s*[:：]\s*`?([A-Za-z]+)", head)
-    return found[1] if found else ""
+    for line in text.split("\n## ")[0].splitlines():
+        if not line.startswith("#") and (found := re.findall(r"状态\s*[:：]\s*`?([A-Za-z]+)", line)):
+            return found[-1]  # what comes before it on the line may quote somebody
+    return ""
 
 
 def problems(task, args):
@@ -471,9 +492,10 @@ def problems(task, args):
     known = {*task["baseline"], *task["not_mine"]}
     known |= {tree["path"] for other in load_all()[0] for tree in other["worktrees"]}
     known |= {tree["path"] for tree in task["worktrees"]}
-    for path in worktrees_of(task["repo"]):
+    repos = dict.fromkeys([task["repo"], *(tree["repo"] for tree in task["worktrees"])])
+    for path in [path for repo in repos for path in worktrees_of(repo)]:
         if path not in known:
-            out.append(f"开工后多了一个没人认领的 worktree：{path}。是这件活建的就删掉，不是就加 --not-mine {path}")
+            out.append(f"有一个没人认领的 worktree：{path}。是这件活建的就删掉，不是就加 --not-mine {path}")
     return out
 
 

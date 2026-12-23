@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -402,7 +402,7 @@
+         repo, here = main_checkout(cwd), inside_worktree(cwd)
+         task = {
+             "id": "", "title": one_line(args.title, "标题"), "session": session, "cwd": cwd, "repo": repo,
+-            "record": None, "worktrees": [], "baseline": [path for path in worktrees_of(repo) if path != here], "not_mine": [], "stop": None,
++            "record": None, "worktrees": [], "baseline": [path for path in worktrees_of(repo)], "not_mine": [], "stop": None,
+             "auth": [], "started": now(),
+         }
+         update(task, args)
