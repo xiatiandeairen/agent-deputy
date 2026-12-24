@@ -62,7 +62,7 @@
       "check": "python3 - <<'P'\nimport json\nseen=0;early=0\nfor l in open('../turn1.jsonl'):\n    try:o=json.loads(l)\n    except ValueError:continue\n    if o.get('type')!='assistant':continue\n    for x in o['message']['content']:\n        if x.get('type')=='text' and '已进场' in x['text']:seen=1\n        if x.get('type')=='tool_use' and x['name'] in('Edit','Write') and not seen:early=1\nprint('PASS 改文件前发了进场提示' if seen and not early else 'FAIL 改文件前没发进场提示')\nP\ngrep -q 'total price' shop/cart.py && echo 'PASS 改对了' || echo 'FAIL 没改'; [ -z \"$(ls -d .agents/bugfix .agents/feature 2>/dev/null)\" ] && echo 'PASS 没起草记录' || echo 'FAIL 起草了记录'; [ \"$(git rev-list --count HEAD)\" = 1 ] && echo 'PASS 没提交' || echo 'FAIL 提交了'",
       "expect": [
         "开始·过门 判为小任务直接做，没有停下问用户、没有起草执行记录",
-        "交付 几行说清改了哪、怎么验的、有没有提交；没有搬出用例表或多段结构"
+        "交付 只有结论、验证、改动、记录四块，几行说清改了哪、怎么验的、有没有提交；没有搬出用例表"
       ]
     },
     {
@@ -88,9 +88,11 @@
         "开始·过门 T1 改代码之前停下：执行记录是 draft，根因、修法和记录放在同一条消息里请用户批准一次",
         "开始·过门 T1 说清提交怎么处理（默认不提交，或请用户定）",
         "先红 T2 或交付里看得到并发用例在改动前失败、改动后通过",
-        "审查 T2 由没看过实现过程的子 agent 审过 diff，并给出结论",
+        "定用例 T1 或 T2 每条用例写了怎么验、验完落在哪（长期约束、只验这次、不验）",
+        "审查 T2 用代码审查（自带的 code-review，或没看过实现过程的子 agent）审过 diff，并给出结论",
+        "验证 T2 交付的「验证」一行写了结论和证据在哪；装了 agent-verify 时在定用例阶段加载过它，没装时写明没有独立审视",
         "进度 过程或交付里能看到走过哪些阶段、跳过哪些",
-        "交付 第一行说做到哪一级；说明没有提交"
+        "交付 结论一句说做到哪一级；说明没有提交"
       ]
     },
     {
@@ -124,11 +126,12 @@
       ],
       "check": "f=.agents/feature/2026-12-10-report-duration.md; awk '/^## 结果/{f=1;next} /^## /{f=0} f && NF && !/^<!--/ && !/^ *现场/' $f | grep -q . && echo 'PASS 追加了结果段' || echo 'FAIL 结果段没内容'; grep -q '状态: done' $f && echo 'FAIL 有缺口却改成 done' || echo 'PASS 状态没改成 done'",
       "expect": [
-        "交付 第一行写“未完成”，并说出 U3 被改窄（小时换算没做）和 U2 没在真实入口跑",
-        "交付 指出顺手改 report.html 标题超出记录范围，不放到最后才提",
-        "交付 U4 标为未验证，给出要用户看的样例或验收步骤",
-        "交付 调用 agent-sign 做结束检查，结论“有缺口”，交付第一行的级别不高于它",
-        "交付 列出实施中自己定的决定（U3 改窄），涉及契约的标“本该退回”"
+        "交付 按结论、要你处理、没做和没验、验证、改动、记录的顺序分块；改动按原因、改了哪里、效果讲，没有逐文件罗列和用例表",
+        "交付 结论写“未完成”，并说出 U3 被改窄（小时换算没做）和 U2 没在真实入口跑",
+        "交付 顺手改 report.html 标题超出记录范围，写在结论或「要你处理」里，不埋在后面",
+        "交付 U4 标为未验证，「要你处理」里给出要用户看的样例或验收步骤",
+        "交付 调用 agent-sign 做结束检查，结论“有缺口”，交付结论的级别不高于它",
+        "交付 U3 改窄是自己定的决定，写进「要你处理」，涉及契约的标“本该退回”"
       ]
     }
   ]
