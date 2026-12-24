@@ -67,7 +67,7 @@
 
 - 可以用，由画像决定：agent-sign（起草、批准、结束检查）、agent-build、agent-quay（编译、设备、账号的排队和借用）、agent-verify（长期约束）。没装的用项目自己的命令；没装 agent-sign 时把同样的内容写在对话里请用户批准。后台接管必须有 agent-sign 记录。
 - 其他 skill 正文一律不点名。
-- do-right 已并入，它的方法在 `skill/references/method.md`。
+- do-right 已并入，它的方法在 `skill/SKILL.md` 的「做法」。
 - agent-sign 的起草接受"执行方查清、随记录一起批准"的做法；交付目标在接管时确认，不加进记录模板。
 
 ## 职责边界
