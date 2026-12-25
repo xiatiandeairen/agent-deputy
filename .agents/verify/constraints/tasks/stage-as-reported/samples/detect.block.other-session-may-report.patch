@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -501,7 +501,7 @@ def step(args):
+     count = progress(args.progress)
+     with locked():
+         task = load(args.id)
+-        note = claim(task)
++        note = None
+         task["stage"], task["progress"] = code, count
+         save(task)
+     print("\n".join([*([note] if note else []), f"已登记 {task['id']}｜{where(task)}"]))

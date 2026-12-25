@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -438,6 +439,129 @@ class EndTest(Case):
         id = self.start(cwd=self.root)
         self.assertEqual(self.board()[0]["project"], self.root.name)
         self.ad("end", id, cwd=self.root)
+
+
+class StageTest(Case):
+    STAGES = ["explore", "sign", "cases", "red", "build", "review", "verify", "clean", "deliver"]
+    WORDS = ["摸底", "签署", "定用例", "先红", "实现", "审查", "验证", "清理", "交付"]
+
+    def where(self):
+        [task] = self.board()
+        return task["stage"], task["progress"]
+
+    def test_stage_and_count_are_reported(self):
+        id = self.start()
+        self.assertEqual(self.where(), (None, None))
+        self.ad("step", id, "实现", "2/4")
+        self.assertEqual(self.where(), ("build", {"done": 2, "total": 4}))
+        self.assertIn("实现 2/4", self.ad("list"))
+        # The next stage starts without the count of the one before.
+        self.ad("step", id, "审查")
+        self.assertEqual(self.where(), ("review", None))
+
+    def test_every_stage_in_both_spellings_also_backwards(self):
+        id = self.start()
+        for word, code in reversed(list(zip(self.WORDS, self.STAGES))):
+            for spelling in (word, code):
+                self.ad("step", id, spelling)
+                self.assertEqual(self.where()[0], code)
+
+    def test_av_ad_wrong_step_changes_nothing(self):
+        id = self.start()
+        self.ad("step", id, "实现", "2/4")
+        for wrong in (["编码"], [""], ["实现", "5/4"], ["实现", "0/0"], ["实现", "-1/4"], ["实现", "一半"],
+                      ["实现", "2"], ["实现", "2/4/6"], ["实现", "²/4"]):
+            self.ad("step", id, *wrong, code=3)
+            self.assertEqual(self.where(), ("build", {"done": 2, "total": 4}), wrong)
+        self.ad("step", "0101-99", "实现", code=3)
+        self.open("two")
+        self.ad("step", id, "审查", session="two", code=3)
+        self.assertEqual(self.where()[0], "build")
+
+    def test_av_ad_step_leaves_the_question(self):
+        id = self.start()
+        self.ad("stop", id, "--ask", "推吗")
+        self.ad("step", id, "交付")
+        [task] = self.board()
+        self.assertEqual((task["state"], [a["question"] for a in task["asks"]]), ("asking", ["推吗"]))
+        self.ad("stop", id, "--ask", "推吗")
+        self.assertEqual(self.where()[0], "deliver")
+
+    def test_registered_before_there_were_stages(self):
+        id = self.start()
+        path = self.root / "home/.local/state/agent-deputy/tasks" / f"{id}.json"
+        old = json.loads(path.read_text())
+        old.pop("stage", None)
+        old.pop("progress", None)
+        path.write_text(json.dumps(old))
+        self.assertEqual(self.where(), (None, None))
+        self.ad("step", id, "验证")
+        self.assertEqual(self.where()[0], "verify")
+
+    def test_many_at_once_lose_nothing(self):
+        ids = [self.start(f"活 {n}") for n in range(4)]
+        with ThreadPoolExecutor(8) as pool:
+            jobs = [pool.submit(self.ad, "step", id, "实现", f"{n + 1}/9") for n, id in enumerate(ids)]
+            jobs += [pool.submit(self.ad, "stop", id, "--ask", f"问 {id}") for id in ids]
+            [job.result() for job in jobs]
+        found = {t["id"]: (t["progress"], t["asks"][0]["question"]) for t in self.board()}
+        self.assertEqual(found, {id: ({"done": n + 1, "total": 9}, f"问 {id}") for n, id in enumerate(ids)})
+
+
+class DoneTest(Case):
+    def done(self):
+        return json.loads(self.ad("list", "--json", session=None))["done"]
+
+    def file(self, id):
+        return self.root / "home/.local/state/agent-deputy/done" / f"{id}.json"
+
+    def age(self, id, **ago):
+        at = datetime.now(timezone.utc) - timedelta(**ago)
+        kept = json.loads(self.file(id).read_text())
+        kept["ended"] = at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        self.file(id).write_text(json.dumps(kept))
+
+    def test_finished_task_keeps_its_report(self):
+        report = self.root / "report.html"
+        report.write_text("x")
+        first, second = self.start("甲"), self.start("乙")
+        self.ad("end", first, "--report", self.root / "nothing.html", code=3)
+        self.assertEqual((len(self.board()), self.done()), (2, []))
+        self.ad("end", first, "--report", report)
+        self.ad("end", second)
+        latest, before = self.done()
+        self.assertEqual((before["id"], before["title"], before["project"], before["report"]),
+                         (first, "甲", "shop", str(report)))
+        self.assertEqual((latest["id"], latest["report"]), (second, None))
+        self.assertLess(before["ended"], latest["ended"])
+        report.unlink()
+        self.assertIsNone(self.done()[1]["report"])
+
+    def test_dropped_task_is_nowhere(self):
+        self.ad("end", self.start(), "--drop", "先不修了")
+        self.assertEqual((self.board(), self.done()), ([], []))
+
+    def test_seven_days(self):
+        report = self.root / "report.html"
+        report.write_text("x")
+        old, young, future = [self.start(name) for name in ("旧", "新", "时间拨回去了")]
+        for id in (old, young, future):
+            self.ad("end", id, "--report", report)
+        self.age(old, days=7, minutes=1)
+        self.age(young, days=6, hours=23)
+        self.age(future, days=-2)
+        self.assertEqual({d["id"] for d in self.done()}, {young, future})
+        self.ad("end", self.start("再做一件"))
+        self.assertFalse(self.file(old).exists())
+        self.assertTrue(self.file(young).exists() and report.exists())
+
+    def test_unreadable_one_is_counted(self):
+        kept, broken = self.start("甲"), self.start("乙")
+        self.ad("end", kept)
+        self.ad("end", broken)
+        self.file(broken).write_text('{"id": "x"')
+        out = json.loads(self.ad("list", "--json", session=None))
+        self.assertEqual(([d["id"] for d in out["done"]], out["unreadable"]), ([kept], 1))
 
 
 class AuthTest(Case):

@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -497,7 +497,7 @@ def where(task):
+ def step(args):
+     code = {word: code for code, word in STAGES.items()}.get(args.stage, args.stage)
+     if code not in STAGES:
+-        raise Refused(f"没有“{args.stage}”这个阶段，只有：{'、'.join(STAGES.values())}")
++        raise Refused(f"不认识阶段 {args.stage}，可以写的有：{'、'.join(STAGES.values())}")
+     count = progress(args.progress)
+     with locked():
+         task = load(args.id)

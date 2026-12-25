@@ -2,6 +2,7 @@
 """登记 agent 手上的每件活：做到哪、在等用户答什么、用户批过什么。看板和 agent 都从这里读。
 
   ad start "<标题>"                         接到活就登记，得到编号
+  ad step <件> <阶段> [<做完>/<总数>]       每换一个阶段报一次，看板上看得到做到哪
   ad stop <件> "<为什么停>"                 停下了，活没完，也不用用户出手
   ad stop <件> --ask "<要用户答什么>"       停下了，等用户答或动手
   ad end <件>                               做完了；用户说不做了加 --drop "<原话>"
@@ -28,14 +29,19 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # AGENT_DEPUTY_STATE is for tests and evaluations only.
 STATE = Path(os.environ.get("AGENT_DEPUTY_STATE") or Path.home() / ".local/state/agent-deputy")
 TASKS = STATE / "tasks"
+DONE = STATE / "done"
+KEEP_DAYS = 7
 WORDS = {"working": "在做", "asking": "等你", "stopped": "停下了", "interrupted": "中断了"}
 ORDER = ["asking", "working", "stopped", "interrupted"]
+# What programs read, and what agents and the user say.
+STAGES = {"explore": "摸底", "sign": "签署", "cases": "定用例", "red": "先红", "build": "实现", "review": "审查",
+          "verify": "验证", "clean": "清理", "deliver": "交付"}
 
 
 class Refused(Exception):
@@ -103,6 +109,11 @@ def parse(text):
     [(tree["path"], tree["repo"]) for tree in task["worktrees"]]
     [(entry["allow"], entry["action"], entry["said"]) for entry in task["auth"]]
     task["repo"], task["cwd"], task["record"], task["baseline"], task["not_mine"], task["updated"]
+    # Not there in what was registered before agents reported stages.
+    if not isinstance(task.setdefault("stage", None), (str, type(None))):
+        raise ValueError("stage")
+    if task.setdefault("progress", None) is not None:
+        task["progress"] = {key: int(task["progress"][key]) for key in ("done", "total")}
     return task
 
 
@@ -133,6 +144,43 @@ def load_all():
     return tasks, broken
 
 
+def load_done():
+    """What was finished in the last days, the latest first, and the files that could not be read. A time ahead of
+    the clock counts as today: the clock was set back."""
+    since = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    kept, broken, old = [], [], []
+    for path in sorted(DONE.glob("[!.]*.json")):
+        try:
+            done = json.loads(path.read_text())
+            found = {key: done[key] for key in ("id", "title", "project", "report", "ended")}
+            found["report"] = found["report"] if os.path.isfile(found["report"] or "") else None
+            datetime.strptime(found["ended"], "%Y-%m-%dT%H:%M:%S.%fZ")
+        except FileNotFoundError:
+            continue  # cleared a moment ago
+        except (OSError, ValueError, KeyError, TypeError):
+            broken.append(path)
+            continue
+        if found["ended"] < since:
+            old.append(path)
+        else:
+            kept.append(found)
+    return sorted(kept, key=lambda d: d["ended"], reverse=True), broken, old
+
+
+def keep_done(task, report):
+    DONE.mkdir(parents=True, exist_ok=True)
+    write_file(DONE / f"{task['id']}.json", json.dumps(
+        {"id": task["id"], "title": task["title"], "project": project_of(task), "report": report, "ended": now()},
+        ensure_ascii=False, indent=1) + "\n")
+
+
+def clear_done():
+    """Entries that are too old, also those nobody can read; never the reports they point to."""
+    _, broken, old = load_done()
+    for path in old + [p for p in broken if time.time() - p.stat().st_mtime > KEEP_DAYS * 86400]:
+        path.unlink()
+
+
 def new_id():
     """MMDD-NN. A number is never given out twice a day, so an old one cannot hit somebody else's task."""
     day, last = datetime.now().strftime("%m%d"), STATE / "last-id"
@@ -141,7 +189,7 @@ def new_id():
     while True:
         n += 1
         task_id = f"{day}-{n:02}"
-        if not (TASKS / f"{task_id}.json").exists():
+        if not any((folder / f"{task_id}.json").exists() for folder in (TASKS, DONE)):
             write_file(last, task_id + "\n")
             return task_id
 
@@ -404,6 +452,7 @@ def start(args):
         task = {
             "id": "", "title": one_line(args.title, "标题"), "session": session, "cwd": cwd, "repo": repo,
             "record": None, "worktrees": [], "baseline": [path for path in worktrees_of(repo) if path != here], "not_mine": [], "stop": None,
+            "stage": None, "progress": None,
             "auth": [], "started": now(),
         }
         update(task, args)
@@ -428,6 +477,34 @@ def add_to(args):
         update(task, args)
         save(task)
     print("\n".join([*([note] if note else []), f"已补上 {task['id']}｜{task['title']}"]))
+
+
+def progress(text):
+    if text is None:
+        return None
+    match = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
+    if not match or not int(match[1]) <= int(match[2]) or int(match[2]) == 0:
+        raise Refused(f"看不懂 {text or '空的数量'}：写成 <做完>/<总数>，例如 2/4，做完的不超过总数")
+    return {"done": int(match[1]), "total": int(match[2])}
+
+
+def where(task):
+    """实现 2/4; a stage from a newer ad is shown as it is written."""
+    count = task["progress"]
+    return STAGES.get(task["stage"], task["stage"]) + (f" {count['done']}/{count['total']}" if count else "")
+
+
+def step(args):
+    code = {word: code for code, word in STAGES.items()}.get(args.stage, args.stage)
+    if code not in STAGES:
+        raise Refused(f"没有“{args.stage}”这个阶段，只有：{'、'.join(STAGES.values())}")
+    count = progress(args.progress)
+    with locked():
+        task = load(args.id)
+        note = claim(task)
+        task["stage"], task["progress"] = code, count
+        save(task)
+    print("\n".join([*([note] if note else []), f"已登记 {task['id']}｜{where(task)}"]))
 
 
 def stop(args):
@@ -507,14 +584,19 @@ def end(args):
         claim(task)
         if args.record:
             task["record"] = existing_file(args.record, "执行记录")
+        report = existing_file(args.report, "报告") if args.report else None
         for said in (args.drop, args.resolved):
             if said is not None:
                 one_line(said, "说明")
         task["not_mine"] += [os.path.realpath(p) for p in args.not_mine]
         if found := problems(task, args):
             raise Refused("\n".join([f"{task['id']} 没有结束，还留在看板上：", *("- " + p for p in found)]))
+        if args.drop is None:
+            keep_done(task, report)
         (TASKS / f"{task['id']}.json").unlink()
-    print(f"{task['id']} {'不做了' if args.drop is not None else '已完成'}，从看板上消失")
+        clear_done()
+    print(f"{task['id']} " + ("不做了，从看板上消失" if args.drop is not None else
+                             f"已完成，在看板的“做完”里再留 {KEEP_DAYS} 天"))
 
 
 def auth(args):
@@ -540,6 +622,10 @@ def print_auth(task):
         print(f"    {'允许' if entry['allow'] else '不许'} {entry['action']}（“{entry['said']}”）")
 
 
+def project_of(task):
+    return os.path.basename(task["repo"] or task["cwd"])
+
+
 def describe(task, accounts):
     """What the board needs to know about a task, and nothing about how it is stored."""
     state, pid = state_of(task, accounts)
@@ -547,7 +633,8 @@ def describe(task, accounts):
     asking = state == "asking" or (state == "interrupted" and stop and not has_answered(stop))
     return {
         "id": task["id"], "title": task["title"], "state": state,
-        "project": os.path.basename(task["repo"] or task["cwd"]),
+        "project": project_of(task),
+        "stage": task["stage"], "progress": task["progress"],
         "asks": stop.get("asks", []) if asking else [],
         "reason": stop.get("reason") if state in ("stopped", "interrupted") else None,
         "report": stop.get("report") if state != "working" and os.path.isfile(stop.get("report") or "") else None,
@@ -562,6 +649,8 @@ def describe(task, accounts):
 def print_task(task, mine, full):
     line = f"{task['id']}｜{WORDS[task['state']]}｜{task['title']}（{task['project']}）"
     print(line + ("｜本会话" if mine else ""))
+    if task["stage"]:
+        print(f"  做到：{where(task)}")
     for ask in task["asks"]:
         print(f"  问：{ask['question']}")
         if ask["recommend"]:
@@ -598,7 +687,11 @@ def list_tasks(args):
     shown.sort(key=lambda t: t["updated"], reverse=True)
     shown.sort(key=lambda t: ORDER.index(t["state"]))
     if args.json:
-        print(json.dumps({"tasks": shown, "unreadable": len(broken) + len(unknown)}, ensure_ascii=False))
+        done, unread, _ = load_done()
+        running = {t["id"] for t in tasks}  # an end that was cut short left the task in both places
+        print(json.dumps({"tasks": shown, "done": [d for d in done if d["id"] not in running] if not args.id else [],
+                          "unreadable": len(broken) + len(unknown) + (len(unread) if not args.id else 0)},
+                         ensure_ascii=False))
         return 0
     for task in shown:
         mine = task["session"]["id"] == me
@@ -672,6 +765,16 @@ def parser():
     p.add_argument("title", metavar="<标题或件>", help="标题：用户一眼认得出是哪件活")
     extras(p)
 
+    p = command("step", step, f"""每换一个阶段报一次；知道一共几条、做完几条时带上数量
+阶段：{'、'.join(STAGES.values())}。跳过的不用报，退回去重做就报退回的那个。
+只改做到哪，在问用户的事不受影响。
+
+  ad step 1223-04 实现 2/4
+  ad step 1223-04 审查""")
+    p.add_argument("id", metavar="<件>")
+    p.add_argument("stage", metavar="<阶段>")
+    p.add_argument("progress", metavar="<做完>/<总数>", nargs="?")
+
     p = command("stop", stop, """停下了，活没完：写此刻的全部情况，盖掉上一次的
 要用户答或动手的用 --ask，几件事写几次；用户不用出手的只写原因。两种只能选一种。
 
@@ -685,9 +788,10 @@ def parser():
     p.add_argument("--report", metavar="<路径>", help="请用户看的报告或成品，看板上能直接打开")
     extras(p)
 
-    p = command("end", end, """做完了，从看板上消失；用户说不做了加 --drop
+    p = command("end", end, f"""做完了，离开进行中，在看板的“做完”里留 {KEEP_DAYS} 天；用户说不做了加 --drop，直接消失
 有一条不满足就拒绝，并写明差哪条：问用户的事都了结了；执行记录是 done；为它建的 worktree 都删了。""")
     p.add_argument("id", metavar="<件>")
+    p.add_argument("--report", metavar="<路径>", help="给用户看的报告，看板上能直接打开；满期只清登记，不删报告")
     p.add_argument("--resolved", metavar="<说明>", help="上次问用户的事是怎么了结的")
     p.add_argument("--drop", metavar="<原话>", help="用户说不做了的原话；不看问题和执行记录，worktree 照样要删")
     p.add_argument("--record", metavar="<路径>", help="执行记录换了位置时指明")
@@ -705,7 +809,7 @@ def parser():
 
     p = command("list", list_tasks, "全部的活和状态；本会话的，或带编号看一件，还有授权")
     p.add_argument("id", metavar="<件>", nargs="?")
-    p.add_argument("--json", action="store_true", help="给程序读：{tasks: [...], unreadable: 读不到的件数}")
+    p.add_argument("--json", action="store_true", help="给程序读：{tasks: [...], done: 最近做完的, unreadable: 读不到的件数}")
     return ap
 
 

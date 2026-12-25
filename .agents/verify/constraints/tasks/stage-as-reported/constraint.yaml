@@ -1,0 +1,6 @@
+constraint: '`ad step` 写了没有的阶段、数量不对（总数是 0、做完的超过总数、不是数字），或这件活归别的会话时：拒绝并说明，原来的阶段和数量不变；写对了也只改阶段和数量，在问用户的事还在'
+why: 用户 2026-12-24 定稿看板显示"实现 2/4"。报错了还改，看板就写着没发生过的进度；报阶段把问题盖掉，用户就不知道有事在等他
+type: test
+tests:
+- test_av_ad_wrong_step_changes_nothing
+- test_av_ad_step_leaves_the_question

@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -502,7 +502,7 @@ def step(args):
+     with locked():
+         task = load(args.id)
+         note = claim(task)
+-        task["stage"], task["progress"] = code, count
++        task["stage"], task["progress"], task["stop"] = code, count, None
+         save(task)
+     print("\n".join([*([note] if note else []), f"已登记 {task['id']}｜{where(task)}"]))
+ 

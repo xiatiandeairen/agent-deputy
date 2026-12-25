@@ -1,0 +1,12 @@
+diff --git a/cli/ad b/cli/ad
+--- a/cli/ad
++++ b/cli/ad
+@@ -483,7 +483,7 @@ def progress(text):
+     if text is None:
+         return None
+     match = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
+-    if not match or not int(match[1]) <= int(match[2]) or int(match[2]) == 0:
++    if not match or int(match[2]) == 0:
+         raise Refused(f"看不懂 {text or '空的数量'}：写成 <做完>/<总数>，例如 2/4，做完的不超过总数")
+     return {"done": int(match[1]), "total": int(match[2])}
+ 

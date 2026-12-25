@@ -1,12 +1,12 @@
 diff --git a/cli/ad b/cli/ad
 --- a/cli/ad
 +++ b/cli/ad
-@@ -598,7 +598,7 @@
-     shown.sort(key=lambda t: t["updated"], reverse=True)
-     shown.sort(key=lambda t: ORDER.index(t["state"]))
-     if args.json:
--        print(json.dumps({"tasks": shown, "unreadable": len(broken) + len(unknown)}, ensure_ascii=False))
-+        print(json.dumps({"tasks": shown, "unreadable": len(broken)}, ensure_ascii=False))
+@@ -690,7 +690,7 @@ def list_tasks(args):
+         done, unread, _ = load_done()
+         running = {t["id"] for t in tasks}  # an end that was cut short left the task in both places
+         print(json.dumps({"tasks": shown, "done": [d for d in done if d["id"] not in running] if not args.id else [],
+-                          "unreadable": len(broken) + len(unknown) + (len(unread) if not args.id else 0)},
++                          "unreadable": len(broken) + (len(unread) if not args.id else 0)},
+                          ensure_ascii=False))
          return 0
      for task in shown:
-         mine = task["session"]["id"] == me
