@@ -351,7 +351,7 @@ class EndTest(Case):
         self.assertIn("找不到执行记录", self.ad("end", id, "--resolved", "批准了", code=3))
         moved = self.repo / "moved.md"
         moved.write_text("类型: bugfix · 状态: done\n")
-        self.ad("end", id, "--resolved", "批准了", "--record", moved)
+        self.ad("end", id, "--resolved", "批准了", "--record", moved, "--no-report", "跑一遍测试就能重现")
         self.assertEqual(self.board(), [])
 
     def test_av_ad_end_refuses_a_worktree_that_is_still_there(self):
@@ -506,6 +506,137 @@ class StageTest(Case):
             [job.result() for job in jobs]
         found = {t["id"]: (t["progress"], t["asks"][0]["question"]) for t in self.board()}
         self.assertEqual(found, {id: ({"done": n + 1, "total": 9}, f"问 {id}") for n, id in enumerate(ids)})
+
+
+class VerifyTest(Case):
+    """Whether agent-verify was used is read from the transcript; whether it is needed is for the agent to say."""
+
+    HINT = "没看到这件用过 agent-verify"
+
+    def use(self, name, *, session="one", sub=False, ago=0, **input):
+        folder = self.root / "home/.claude/projects/shop"
+        folder = folder / session / "subagents" if sub else folder
+        folder.mkdir(parents=True, exist_ok=True)
+        at = datetime.now(timezone.utc) - timedelta(seconds=ago)
+        line = {"type": "assistant", "timestamp": at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}}
+        with open(folder / ("agent-1.jsonl" if sub else f"{session}.jsonl"), "a") as f:
+            f.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    def record(self, status):
+        path = self.repo / "record.md"
+        path.write_text(f"类型: bugfix · 状态: {status}\n")
+        return path
+
+    def test_missing_use_is_named_from_the_cases_on(self):
+        id = self.start()
+        for stage in ("摸底", "签署"):
+            self.assertNotIn(self.HINT, self.ad("step", id, stage))
+        self.assertNotIn(self.HINT, self.ad("stop", id, "--ask", "批准吗", "--record", self.record("draft")))
+        self.assertIn(self.HINT, self.ad("step", id, "定用例"))
+        self.assertIn(self.HINT, self.ad("step", id, "实现", "1/2"))
+        self.assertIn(self.HINT, self.ad("stop", id, "等编译"))
+
+    def test_missing_use_is_named_at_a_stop_without_any_stage(self):
+        id = self.start()
+        self.assertIn(self.HINT, self.ad("stop", id, "--ask", "请连上手机", "--record", self.record("approved")))
+
+    def test_any_way_of_using_it_counts(self):
+        uses = [("Skill", {"skill": "agent-verify"}, False), ("Skill", {"skill": "agent-verify"}, True),
+                ("Read", {"file_path": "/x/skills/agent-verify/SKILL.md"}, False),
+                ("Bash", {"command": "cd x && av --root . start"}, False),
+                ("Bash", {"command": "av start --root ."}, False),
+                ("Read", {"file_path": "/x/agent-verify/skill/SKILL.md"}, False),
+                ("Bash", {"command": "XDG_STATE_HOME=$T av start"}, False),
+                ("Bash", {"command": "for i in a b; do av record $ID $i --pass; done"}, False),
+                ("Bash", {"command": "av --root \"/a b\" start # 开始"}, False),
+                ("Bash", {"command": "id=$(av --root $d start | head -1)"}, False),
+                ("Bash", {"command": "cli/target/debug/av review $ID 可信 \"都看过\""}, False),
+                ("Bash", {"command": "av record 1228-01 --temp \"看过\""}, True)]
+        for n, (name, input, sub) in enumerate(uses):
+            with self.subTest(input=input, sub=sub):
+                self.open(f"s{n}")
+                self.say(f"s{n}")
+                id = self.start(f"活 {n}", session=f"s{n}")
+                self.assertIn(self.HINT, self.ad("step", id, "定用例", session=f"s{n}"))
+                self.use(name, session=f"s{n}", sub=sub, ago=-1, **input)
+                self.assertNotIn(self.HINT, self.ad("step", id, "实现", session=f"s{n}"))
+                self.ad("end", id, session=f"s{n}")
+
+    def test_what_only_mentions_it_does_not_count(self):
+        self.use("Skill", skill="agent-verify", ago=60)  # for the task before
+        id = self.start()
+        self.use("Skill", skill="agent-verify-ui", ago=-1)
+        self.use("Bash", command="grep -rn agent-verify docs; av list", ago=-1)
+        self.use("Bash", command="av --help | head; av start --help 2>&1 | head -12; av record -h", ago=-1)
+        self.use("Bash", command="cat > notes.md <<'E'\nav end 没跑，项目没接入\n要先跑 av start 才行\nE", ago=-1)
+        self.use("Bash", command="cat > notes.md <<'E'\nav start\nE\ngit status", ago=-1)
+        self.use("Agent", prompt="别忘了 agent-verify/SKILL.md 和 av start", ago=-1)
+        self.say("one", message={"content": "用 agent-verify"})
+        self.assertIn(self.HINT, self.ad("step", id, "定用例"))
+
+    def test_use_is_remembered_by_the_next_session(self):
+        id = self.start()
+        self.assertIn(self.HINT, self.ad("step", id, "定用例"))
+        self.use("Skill", skill="agent-verify", ago=-1)  # nothing is registered after this
+        self.close("one")
+        self.open("two")
+        self.assertNotIn(self.HINT, self.ad("step", id, "实现", session="two"))
+
+    def test_av_ad_end_refuses_neither_report_nor_reason(self):
+        id = self.start()
+        self.ad("step", id, "定用例")
+        self.ad("step", id, "交付")
+        self.assertIn("--no-report", self.ad("end", id, code=3))
+        self.ad("end", id, "--no-report", " ", code=3)
+        self.assertEqual(len(self.board()), 1)
+        self.ad("end", id, "--no-report", "跑一遍测试就能重现")
+        self.assertEqual(self.board(), [])
+        report = self.root / "report.html"
+        report.write_text("x")
+        id = self.start()
+        self.ad("step", id, "定用例")
+        self.ad("end", id, "--report", report)
+
+    def test_giving_the_reason_keeps_the_count_and_can_be_taken_back(self):
+        id = self.start()
+        self.ad("step", id, "定用例")
+        self.assertIn(f'ad step {id} 实现 --no-report', self.ad("step", id, "实现", "2/4"))
+        self.assertIn("实现 2/4", self.ad("step", id, "实现", "--no-report", "跑一遍测试就能重现"))
+        self.assertNotIn("实现 2/4", self.ad("step", id, "实现"))
+        self.assertIn(self.HINT, self.ad("step", id, "实现", "--no-report", ""))
+        self.ad("end", id, code=3)
+
+    def test_reason_given_early_ends_the_reminders(self):
+        id = self.start()
+        self.assertNotIn(self.HINT, self.ad("step", id, "定用例", "--no-report", "跑一遍  测试就能重现"))
+        self.assertIn("不出报告：跑一遍 测试就能重现", self.ad("list", id))
+        self.assertNotIn(self.HINT, self.ad("step", id, "验证"))
+        self.assertNotIn(self.HINT, self.ad("stop", id, "等编译"))
+        self.ad("end", id)
+
+    def test_small_and_dropped_ones_are_left_alone(self):
+        id = self.start()
+        self.assertNotIn(self.HINT, self.ad("stop", id, "等编译"))
+        # A small change skips the cases and reports the one stage it is in.
+        self.assertNotIn(self.HINT, self.ad("step", id, "实现"))
+        self.ad("end", id)
+        id = self.start()
+        self.ad("step", id, "先红")
+        self.ad("step", id, "实现")
+        self.assertIn("--no-report", self.ad("end", id, code=3))
+        self.ad("end", id, "--drop", "不做了")
+
+    def test_registered_before_this_was_asked(self):
+        id = self.start()
+        path = self.root / "home/.local/state/agent-deputy/tasks" / f"{id}.json"
+        old = json.loads(path.read_text())
+        for key in ("cased", "verified", "no_report"):
+            old.pop(key, None)
+        old["stage"] = "review"
+        path.write_text(json.dumps(old))
+        self.assertEqual(self.state(), "working")
+        self.assertIn(self.HINT, self.ad("step", id, "验证"))
 
 
 class DoneTest(Case):

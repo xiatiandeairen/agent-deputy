@@ -42,6 +42,7 @@ ORDER = ["asking", "working", "stopped", "interrupted"]
 # What programs read, and what agents and the user say.
 STAGES = {"explore": "摸底", "sign": "签署", "cases": "定用例", "red": "先红", "build": "实现", "review": "审查",
           "verify": "验证", "clean": "清理", "deliver": "交付"}
+PAST_CASES = list(STAGES)[2:]
 
 
 class Refused(Exception):
@@ -114,6 +115,14 @@ def parse(text):
         raise ValueError("stage")
     if task.setdefault("progress", None) is not None:
         task["progress"] = {key: int(task["progress"][key]) for key in ("done", "total")}
+    # Nor in what was registered before the use of agent-verify was looked at.
+    task.setdefault("started", "")
+    if not isinstance(task.setdefault("cased", task["stage"] in PAST_CASES), bool):
+        raise ValueError("cased")
+    if not isinstance(task.setdefault("verified", False), bool):
+        raise ValueError("verified")
+    if not isinstance(task.setdefault("no_report", None), (str, type(None))):
+        raise ValueError("no_report")
     return task
 
 
@@ -345,6 +354,42 @@ def transcript(session):
     return {"path": str(found[-1]), "size": found[-1].stat().st_size} if found else None
 
 
+def uses_verify(call):
+    """Whether this tool call loads agent-verify or registers something with av; looking around with it is no use."""
+    given = call.get("input") or {}
+    if call.get("name") == "Skill":
+        return given.get("skill") == "agent-verify"
+    if call.get("name") == "Read":
+        return bool(re.search(r"agent-verify/(?:skill/)?SKILL\.md$", given.get("file_path", "")))
+    if call.get("name") != "Bash":
+        return False
+    # Run, not written about, and not only asked for its help.
+    command = re.sub(r"<<-?\s*[\"']?(\w+)[\"']?(.*)\n(?:.*\n)*?\s*\1$", r"\2", given.get("command", ""), flags=re.M)
+    return bool(re.search(
+        r"(?:^|[;&|({]|\b(?:do|then|else|time)\s)\s*(?:\w+=\S*\s+)*(?:\S*/)?av\s+(?:--root[\s=](?:\"[^\"]*\"|\S+)\s+)?"
+        r"(?:start(?=\s*(?:$|--root|[;&|)#\"'<>0-9]))|(?:record|review|end)\s+[\"']?[$0-9])", command, re.M))
+
+
+def used_verify(session, since):
+    """Whether the session, or an agent it sent out, used agent-verify after `since`. What cannot be read or is not
+    understood counts as no use: that costs one line of reminder, or one reason at the end."""
+    source = transcript(session)
+    if not source:
+        return False
+    main = Path(source["path"])
+    for path in [main, *main.with_suffix("").glob("subagents/**/*.jsonl")]:
+        with contextlib.suppress(OSError), open(path, "rb") as f:
+            for line in f:
+                if b'"tool_use"' not in line or b"agent-verify" not in line and b"av" not in line:
+                    continue
+                with contextlib.suppress(ValueError, AttributeError, TypeError, KeyError):
+                    entry = json.loads(line)
+                    if entry["timestamp"] > since and any(
+                            uses_verify(c) for c in entry["message"]["content"] if c.get("type") == "tool_use"):
+                        return True
+    return False
+
+
 def is_answer(entry, since):
     """Whether this line of a transcript is the user speaking, rather than a finished job waking the session up."""
     if entry.get("isMeta") or entry.get("isSidechain") or entry.get("timestamp", "") <= since:
@@ -407,9 +452,11 @@ def state_of(task, accounts):
 
 def move_to(task, session):
     """What the user says in another session from now on is what answers the questions that are still open."""
-    if task["stop"] and session["id"] != task["session"]["id"]:
-        source = transcript(session)
-        task["stop"]["transcript"] = source and {**source, "size": 0}
+    if session["id"] != task["session"]["id"]:
+        task["verified"] = task["verified"] or used_verify(task["session"], task["started"])
+        if task["stop"]:
+            source = transcript(session)
+            task["stop"]["transcript"] = source and {**source, "size": 0}
     task["session"] = session
 
 
@@ -452,7 +499,7 @@ def start(args):
         task = {
             "id": "", "title": one_line(args.title, "标题"), "session": session, "cwd": cwd, "repo": repo,
             "record": None, "worktrees": [], "baseline": [path for path in worktrees_of(repo) if path != here], "not_mine": [], "stop": None,
-            "stage": None, "progress": None,
+            "stage": None, "progress": None, "cased": False, "verified": False, "no_report": None,
             "auth": [], "started": now(),
         }
         update(task, args)
@@ -494,6 +541,22 @@ def where(task):
     return STAGES.get(task["stage"], task["stage"]) + (f" {count['done']}/{count['total']}" if count else "")
 
 
+def misses_verify(task):
+    """Past the approval, and neither agent-verify was used nor a reason given for going without a report. Whether
+    the task needs one is not for ad to say. A small change has no record and settles no cases: it is left alone."""
+    past = task["cased"] or (
+        task["record"] and record_status(task["record"]) in ("approved", "done"))
+    if not past or task["no_report"]:
+        return False
+    task["verified"] = task["verified"] or used_verify(task["session"], task["started"])
+    return not task["verified"]
+
+
+def remind(task):
+    print(f"没看到这件用过 agent-verify。先照 agent-deputy 的「报告和审视」定出不出报告：要出的（做需求都要），现在加载它；不出的，写明理由就不再提醒："
+          f'ad step {task["id"]} {STAGES.get(task["stage"], "<阶段>")} --no-report "<理由>"')
+
+
 def step(args):
     code = {word: code for code, word in STAGES.items()}.get(args.stage, args.stage)
     if code not in STAGES:
@@ -502,9 +565,17 @@ def step(args):
     with locked():
         task = load(args.id)
         note = claim(task)
-        task["stage"], task["progress"] = code, count
+        # The command in the reminder has no count: giving the reason is no news about how far the stage is.
+        if not (args.no_report is not None and count is None and code == task["stage"]):
+            task["progress"] = count
+        task["stage"], task["cased"] = code, task["cased"] or code in ("cases", "red")
+        if args.no_report is not None:
+            task["no_report"] = " ".join(args.no_report.split()) or None
+        missing = misses_verify(task)
         save(task)
     print("\n".join([*([note] if note else []), f"已登记 {task['id']}｜{where(task)}"]))
+    if missing:
+        remind(task)
 
 
 def stop(args):
@@ -524,6 +595,7 @@ def stop(args):
             "asks": args.ask, "report": existing_file(args.report, "报告") if args.report else None,
             "transcript": source,
         }
+        missing = misses_verify(task)
         save(task)
     if note:
         print(note)
@@ -536,6 +608,8 @@ def stop(args):
     if dropped:
         print("上次问的这些没看到用户回话，这次也没写，已经盖掉；还要用户答的，连同这次的重新登记一遍："
               + "；".join(dropped))
+    if missing:
+        remind(task)
 
 
 def record_status(path):
@@ -564,6 +638,8 @@ def problems(task, args):
                 out.append(f"找不到执行记录 {task['record']}。换了位置的，用 --record <新位置> 指明")
             elif status != "done":
                 out.append(f"执行记录的状态是 {status or '空的'}，不是 done：{task['record']}。先做完结束检查")
+        if not args.report and misses_verify(task):
+            out.append("没看到这件用过 agent-verify，也没带报告。要出的先补做；不出的写明理由：--no-report \"<理由>\"")
     for path in left_over(task):
         gone = not os.path.exists(path)
         out.append(f"worktree 还在：{path}" + ("（目录没了，git 里还有登记，跑 git worktree prune）" if gone else "")
@@ -588,6 +664,8 @@ def end(args):
         for said in (args.drop, args.resolved):
             if said is not None:
                 one_line(said, "说明")
+        if args.no_report is not None:
+            task["no_report"] = one_line(args.no_report, "不出报告的理由")
         task["not_mine"] += [os.path.realpath(p) for p in args.not_mine]
         if found := problems(task, args):
             raise Refused("\n".join([f"{task['id']} 没有结束，还留在看板上：", *("- " + p for p in found)]))
@@ -638,7 +716,7 @@ def describe(task, accounts):
         "asks": stop.get("asks", []) if asking else [],
         "reason": stop.get("reason") if state in ("stopped", "interrupted") else None,
         "report": stop.get("report") if state != "working" and os.path.isfile(stop.get("report") or "") else None,
-        "record": task["record"], "auth": task["auth"],
+        "record": task["record"], "no_report": task["no_report"], "auth": task["auth"],
         "worktrees": [t["path"] for t in task["worktrees"] if os.path.exists(t["path"])],
         "updated": task["updated"],
         "session": {"id": session["id"], "app": session["app"], "pid": pid, "cwd": session["cwd"],
@@ -662,7 +740,7 @@ def print_task(task, mine, full):
     for path in task["worktrees"]:
         print(f"  worktree 还在：{path}")
     if full:
-        for name, key in (("报告", "report"), ("执行记录", "record")):
+        for name, key in (("报告", "report"), ("不出报告", "no_report"), ("执行记录", "record")):
             if task[key]:
                 print(f"  {name}：{task[key]}")
         print_auth(task)
@@ -774,6 +852,7 @@ def parser():
     p.add_argument("id", metavar="<件>")
     p.add_argument("stage", metavar="<阶段>")
     p.add_argument("progress", metavar="<做完>/<总数>", nargs="?")
+    p.add_argument("--no-report", metavar="<理由>", help="这件不出验证报告，为什么；写过就不再提醒用 agent-verify，写空就是撤掉")
 
     p = command("stop", stop, """停下了，活没完：写此刻的全部情况，盖掉上一次的
 要用户答或动手的用 --ask，几件事写几次；用户不用出手的只写原因。两种只能选一种。
@@ -789,9 +868,11 @@ def parser():
     extras(p)
 
     p = command("end", end, f"""做完了，离开进行中，在看板的“做完”里留 {KEEP_DAYS} 天；用户说不做了加 --drop，直接消失
-有一条不满足就拒绝，并写明差哪条：问用户的事都了结了；执行记录是 done；为它建的 worktree 都删了。""")
+有一条不满足就拒绝，并写明差哪条：问用户的事都了结了；执行记录是 done；用过 agent-verify，或带了报告，
+或写了不出报告的理由（没有执行记录、也没报过定用例和先红的小改动不看这条）；为它建的 worktree 都删了。""")
     p.add_argument("id", metavar="<件>")
     p.add_argument("--report", metavar="<路径>", help="给用户看的报告，看板上能直接打开；满期只清登记，不删报告")
+    p.add_argument("--no-report", metavar="<理由>", help="这件不出验证报告，为什么；用过 agent-verify 或前面写过的不用写")
     p.add_argument("--resolved", metavar="<说明>", help="上次问用户的事是怎么了结的")
     p.add_argument("--drop", metavar="<原话>", help="用户说不做了的原话；不看问题和执行记录，worktree 照样要删")
     p.add_argument("--record", metavar="<路径>", help="执行记录换了位置时指明")

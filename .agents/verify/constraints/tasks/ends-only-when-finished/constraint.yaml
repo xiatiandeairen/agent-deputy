@@ -1,10 +1,11 @@
-constraint: 一件活还有问用户的事没了结、执行记录不是 done、为它建的 worktree 还在（目录或 git 登记任一）、或有没人认领的 worktree（开工后多出来的，或登记时就在里面干活的）时，`ad end` 拒绝，活留在 `ad list` 的进行中，并写明差哪条；用户说不做了时，前两条不看，worktree 照样要删；全部满足才离开进行中
+constraint: 一件活还有问用户的事没了结、执行记录不是 done、过了审批却没用过 agent-verify 又没带报告也没写不出报告的理由、为它建的 worktree 还在（目录或 git 登记任一）、或有没人认领的 worktree（开工后多出来的，或登记时就在里面干活的）时，`ad end` 拒绝，活留在 `ad list` 的进行中，并写明差哪条；用户说不做了时，前三条不看，worktree 照样要删；全部满足才离开进行中
 why: 用户 2026-12-23 原话："我不想看到界面上没有任务，但是worktree还没删除干净"，以及"做完的活直接从菜单栏里消失，但是前提是真的按照agent-deputy完成"。提前消失，没做完的事和垃圾就没人知道了
 type: test
 tests:
 - test_av_ad_end_takes_it_off_the_board
 - test_av_ad_end_refuses_an_open_question
 - test_av_ad_end_refuses_an_unfinished_record
+- test_av_ad_end_refuses_neither_report_nor_reason
 - test_av_ad_end_refuses_a_worktree_that_is_still_there
 - test_av_ad_end_refuses_a_worktree_only_half_removed
 - test_av_ad_end_refuses_a_worktree_nobody_registered
@@ -15,3 +16,5 @@ gaps:
 - 在别的仓库建了 worktree 又没登记；那个仓库里登记过一个的，登记之前就有的也不算
 - 从仓库主目录登记，却在以前就有的 worktree 里接着做，又没补登记
 - 没有执行记录的小活有验收没跑，靠 agent 如实判断
+- 该出报告却写了理由不出，或带了一份不是 agent-verify 出的报告
+- 同一个会话先后或同时做几件，一件用过 agent-verify，几件都算用过
