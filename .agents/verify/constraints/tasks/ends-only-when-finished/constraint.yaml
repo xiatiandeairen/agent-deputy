@@ -1,5 +1,5 @@
 constraint: 一件活还有问用户的事没了结、执行记录不是 done、过了审批却没用过 agent-verify 又没带报告也没写不出报告的理由、为它建的 worktree 还在（目录或 git 登记任一）、或有没人认领的 worktree（开工后多出来的，或登记时就在里面干活的）时，`ad end` 拒绝，活留在 `ad list` 的进行中，并写明差哪条；用户说不做了时，前三条不看，worktree 照样要删；全部满足才离开进行中
-why: 用户 2026-12-23 原话："我不想看到界面上没有任务，但是worktree还没删除干净"，以及"做完的活直接从菜单栏里消失，但是前提是真的按照agent-deputy完成"。提前消失，没做完的事和垃圾就没人知道了
+why: 任务从界面上消失，就该表示真的按流程做完、worktree 也删干净了。提前消失，没做完的事和垃圾就没人知道了
 type: test
 tests:
 - test_av_ad_end_takes_it_off_the_board
